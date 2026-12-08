@@ -240,6 +240,46 @@ Reactivate it when returning to the project:
 source .venv/bin/activate
 ```
 
+## Running the API
+
+Create the local environment file and update its PostgreSQL connection values as
+needed. The API does not connect to the database during startup in P1-01.
+
+```bash
+cp .env.example .env
+```
+
+Start the development server from the repository root:
+
+```bash
+uvicorn app.main:app --reload
+```
+
+The API documentation is available at `http://127.0.0.1:8000/docs`. Verify the
+unversioned liveness endpoint with:
+
+```bash
+curl http://127.0.0.1:8000/health
+```
+
+Expected response:
+
+```json
+{"status":"ok","service":"EvalForge"}
+```
+
+Application endpoints will be mounted under `/api/v1`. Database models, Alembic
+migrations and PostgreSQL row-level security will be introduced in P1-02; the API
+does not create database tables at startup.
+
+Run the automated tests and code-quality checks:
+
+```bash
+pytest
+ruff check .
+python -m pip check
+```
+
 ## Security and Responsible Evaluation
 
 Tenant data isolation, secure API credential handling and evaluation traceability are foundational design requirements. Private prompts, customer responses and evaluation datasets must not be published without authorization.
