@@ -2,6 +2,7 @@
 
 from fastapi import FastAPI
 
+from app.api.middleware import RequestBodyLimitMiddleware
 from app.api.router import create_api_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
@@ -19,6 +20,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         debug=app_settings.debug,
     )
     application.state.settings = app_settings
+    application.add_middleware(
+        RequestBodyLimitMiddleware,
+        max_bytes=app_settings.max_request_body_bytes,
+    )
     application.include_router(create_api_router(app_settings.api_v1_prefix))
     register_exception_handlers(application)
     return application

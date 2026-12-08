@@ -15,3 +15,8 @@ def test_settings_normalize_log_level() -> None:
 def test_settings_reject_invalid_api_prefix() -> None:
     with pytest.raises(ValidationError):
         Settings(api_v1_prefix="api/v1/")
+
+
+def test_settings_reject_undersized_signing_key() -> None:
+    with pytest.raises(ValidationError):
+        Settings(jwt_signing_key="too-short")

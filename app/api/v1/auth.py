@@ -1,0 +1,242 @@
+"""Versioned authentication HTTP endpoints."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Request, Response, status
+from pydantic import BaseModel, ConfigDict, field_validator
+from sqlalchemy.orm import Session
+
+from app.auth.dependencies import get_current_user, get_request_settings
+from app.auth.service import (
+    EmailAlreadyRegistered,
+    InvalidCredentials,
+    InvalidRefreshToken,
+    TokenPair,
+    normalize_email,
+    register_user,
+    rotate_refresh_token,
+)
+from app.auth.service import login as authenticate_user
+from app.auth.service import logout as revoke_session
+from app.core.config import Settings
+from app.core.exceptions import APIContractError
+from app.core.rate_limit import client_ip, consume_rate_limit
+from app.core.security import MAX_TOKEN_CHARACTERS, validate_password_input
+from app.db.models.user import User
+from app.db.session import get_async_db_session
+
+router = APIRouter(prefix="/auth", tags=["authentication"])
+
+
+class LoginRequest(BaseModel):
+    """Credentials accepted by the login endpoint."""
+
+    model_config = ConfigDict(extra="forbid")
+    email: str
+    password: str
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        normalized = normalize_email(value)
+        if not normalized or len(normalized) > 320:
+            raise ValueError("invalid email")
+        return normalized
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        validate_password_input(value)
+        return value
+
+
+class RefreshRequest(BaseModel):
+    """Opaque refresh credential accepted by refresh and logout."""
+
+    model_config = ConfigDict(extra="forbid")
+    refresh_token: str
+
+    @field_validator("refresh_token")
+    @classmethod
+    def validate_token_field(cls, value: str) -> str:
+        if not value or len(value) > MAX_TOKEN_CHARACTERS:
+            raise ValueError("invalid token field")
+        return value
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+
+    @classmethod
+    def from_pair(cls, pair: TokenPair) -> TokenResponse:
+        return cls(
+            access_token=pair.access_token,
+            refresh_token=pair.refresh_token,
+            expires_in=pair.expires_in,
+        )
+
+
+class UserResponse(BaseModel):
+    id: str
+    email: str
+    is_active: bool
+    created_at: datetime
+
+
+def _rate_limit_error(retry_after: int) -> APIContractError:
+    return APIContractError(
+        "Too many requests",
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
+async def _consume_or_reject(
+    session: Session, *, scope: str, identity: str, limit: int
+) -> None:
+    allowed, retry_after = await asyncio.to_thread(
+        consume_rate_limit,
+        session,
+        scope=scope,
+        identity=identity,
+        limit=limit,
+    )
+    if not allowed:
+        raise _rate_limit_error(retry_after)
+
+
+@router.post(
+    "/register",
+    response_model=UserResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def register(
+    payload: LoginRequest,
+    request: Request,
+    session: Annotated[Session, Depends(get_async_db_session)],
+    settings: Annotated[Settings, Depends(get_request_settings)],
+) -> UserResponse:
+    """Create an active user identity through the public registration API."""
+    await _consume_or_reject(
+        session,
+        scope="register_ip",
+        identity=client_ip(request, settings),
+        limit=settings.registration_rate_limit_per_ip,
+    )
+    try:
+        user = await asyncio.to_thread(
+            register_user,
+            session,
+            email=payload.email,
+            password=payload.password,
+        )
+    except EmailAlreadyRegistered:
+        raise APIContractError(
+            "Email already registered", status_code=status.HTTP_409_CONFLICT
+        ) from None
+    return UserResponse(
+        id=str(user.id),
+        email=user.email,
+        is_active=user.is_active,
+        created_at=user.created_at,
+    )
+
+
+@router.post("/login", response_model=TokenResponse)
+async def login(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    session: Annotated[Session, Depends(get_async_db_session)],
+    settings: Annotated[Settings, Depends(get_request_settings)],
+) -> TokenResponse:
+    ip = client_ip(request, settings)
+    await _consume_or_reject(
+        session,
+        scope="login_ip",
+        identity=ip,
+        limit=settings.login_rate_limit_per_ip,
+    )
+    await _consume_or_reject(
+        session,
+        scope="login_email_ip",
+        identity=f"{payload.email}\0{ip}",
+        limit=settings.login_rate_limit_per_email_ip,
+    )
+    try:
+        pair = await asyncio.to_thread(
+            authenticate_user,
+            session,
+            email=payload.email,
+            password=payload.password,
+            settings=settings,
+        )
+    except InvalidCredentials:
+        raise APIContractError(
+            "Invalid credentials", status_code=status.HTTP_401_UNAUTHORIZED
+        ) from None
+    response.headers["Cache-Control"] = "no-store"
+    return TokenResponse.from_pair(pair)
+
+
+@router.post("/refresh", response_model=TokenResponse)
+async def refresh(
+    payload: RefreshRequest,
+    request: Request,
+    response: Response,
+    session: Annotated[Session, Depends(get_async_db_session)],
+    settings: Annotated[Settings, Depends(get_request_settings)],
+) -> TokenResponse:
+    await _consume_or_reject(
+        session,
+        scope="refresh_ip",
+        identity=client_ip(request, settings),
+        limit=settings.refresh_rate_limit_per_ip,
+    )
+    try:
+        pair = await asyncio.to_thread(
+            rotate_refresh_token,
+            session,
+            raw_token=payload.refresh_token,
+            settings=settings,
+        )
+    except InvalidRefreshToken:
+        raise APIContractError(
+            "Invalid refresh token", status_code=status.HTTP_401_UNAUTHORIZED
+        ) from None
+    response.headers["Cache-Control"] = "no-store"
+    return TokenResponse.from_pair(pair)
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(
+    payload: RefreshRequest,
+    request: Request,
+    session: Annotated[Session, Depends(get_async_db_session)],
+    settings: Annotated[Settings, Depends(get_request_settings)],
+) -> Response:
+    await _consume_or_reject(
+        session,
+        scope="logout_ip",
+        identity=client_ip(request, settings),
+        limit=settings.logout_rate_limit_per_ip,
+    )
+    await asyncio.to_thread(revoke_session, session, raw_token=payload.refresh_token)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/me", response_model=UserResponse)
+async def me(user: Annotated[User, Depends(get_current_user)]) -> UserResponse:
+    return UserResponse(
+        id=str(user.id),
+        email=user.email,
+        is_active=user.is_active,
+        created_at=user.created_at,
+    )

@@ -2,7 +2,7 @@
 
 from sqlalchemy import UniqueConstraint
 
-from app.db.models import ALL_MODELS, AuditLog, Membership, RefreshToken
+from app.db.models import ALL_MODELS, AuditLog, AuthRateLimit, Membership, RefreshToken
 
 
 def test_all_domain_tables_are_registered() -> None:
@@ -10,6 +10,7 @@ def test_all_domain_tables_are_registered() -> None:
 
     assert table_names == {
         "audit_logs",
+        "auth_rate_limits",
         "memberships",
         "refresh_tokens",
         "roles",
@@ -55,3 +56,21 @@ def test_relationship_foreign_keys_have_expected_delete_behavior() -> None:
 def test_sensitive_and_reserved_columns_are_mapped_safely() -> None:
     assert RefreshToken.__table__.c.token_hash.unique is True
     assert AuditLog.event_metadata.property.columns[0].name == "metadata"
+
+
+def test_refresh_tokens_track_rotation_family_state() -> None:
+    columns = RefreshToken.__table__.c
+
+    assert columns.family_id.nullable is False
+    assert columns.consumed_at.nullable is True
+    assert columns.expires_at.nullable is False
+
+
+def test_auth_rate_windows_are_unique() -> None:
+    unique_columns = {
+        tuple(column.name for column in constraint.columns)
+        for constraint in AuthRateLimit.__table__.constraints
+        if isinstance(constraint, UniqueConstraint)
+    }
+
+    assert ("scope", "key_hash", "window_started_at") in unique_columns

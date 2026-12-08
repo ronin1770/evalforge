@@ -252,8 +252,12 @@ cp --no-clobber .env.example .env
 Start the development server from the repository root:
 
 ```bash
+sed -i "s|^JWT_SIGNING_KEY=$|JWT_SIGNING_KEY=$(openssl rand -base64 32)|" .env
 uvicorn app.main:app --reload
 ```
+
+The API intentionally refuses to start without a dedicated signing key containing
+at least 32 bytes. Never commit the generated key.
 
 The API documentation is available at `http://127.0.0.1:8000/docs`. Verify the
 unversioned liveness endpoint with:
@@ -325,10 +329,10 @@ alembic upgrade head
 alembic current
 ```
 
-The current migration creates the `users`, `tenants`, `roles`, `memberships`,
-`refresh_tokens` and `audit_logs` tables in the `evalforge` schema. It also seeds
-the global `owner`, `admin`, `evaluator` and `viewer` roles. Inspect the resulting
-tables with:
+The migrations create the `users`, `tenants`, `roles`, `memberships`,
+`refresh_tokens`, `auth_rate_limits` and `audit_logs` tables in the `evalforge`
+schema. They also seed the global `owner`, `admin`, `evaluator` and `viewer`
+roles. Inspect the resulting tables with:
 
 ```bash
 psql --host 127.0.0.1 --username evalforge_migrator \
@@ -353,6 +357,52 @@ alembic upgrade head
 
 Do not run the downgrade check against a database containing valuable data.
 Tenant row-level security policies remain deferred to P1-09.
+
+## Authentication
+
+Authentication endpoints are available below `/api/v1/auth`:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/register` | Create an active user with an email and password. |
+| `POST` | `/login` | Exchange an email and password for a token pair. |
+| `POST` | `/refresh` | Atomically rotate a refresh token. |
+| `POST` | `/logout` | Revoke one refresh-token family. |
+| `GET` | `/me` | Return the active authenticated user. |
+
+Access tokens are HS256 JWTs sent as `Authorization: Bearer <token>` and expire
+after 15 minutes by default. Opaque refresh tokens are returned in JSON, stored
+only as SHA-256 digests, and belong to a seven-day absolute session by default.
+Rotation never extends that deadline. Reusing a consumed refresh token revokes
+that session family; independent logins remain valid. Logout is idempotent and
+does not revoke already-issued access tokens, which remain usable until expiry
+while the user is active.
+
+Registration and login are limited per client IP, and login also has a normalized
+email/IP-pair limit. Refresh and logout are limited per client IP. Counters are
+stored in PostgreSQL so limits apply across application workers. Forwarded client
+IP headers are ignored unless the direct peer is listed in `TRUSTED_PROXY_IPS`.
+Configure lifetimes, concurrency and limits with the authentication variables in
+`.env.example`.
+
+Example registration:
+
+```bash
+curl --request POST http://127.0.0.1:8000/api/v1/auth/register \
+  --header 'Content-Type: application/json' \
+  --data '{"email":"user@example.com","password":"your-password"}'
+```
+
+Example login:
+
+```bash
+curl --request POST http://127.0.0.1:8000/api/v1/auth/login \
+  --header 'Content-Type: application/json' \
+  --data '{"email":"user@example.com","password":"your-password"}'
+```
+
+Passwords and raw tokens must never be written to logs. Token responses include
+`Cache-Control: no-store`.
 
 ## Security and Responsible Evaluation
 

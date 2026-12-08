@@ -17,6 +17,10 @@ class ASGITestClient:
         """Send a GET request to the ASGI application."""
         return asyncio.run(self._request("GET", path, **kwargs))
 
+    def post(self, path: str, **kwargs: Any) -> httpx.Response:
+        """Send a POST request to the ASGI application."""
+        return asyncio.run(self._request("POST", path, **kwargs))
+
     async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         transport = httpx.ASGITransport(
             app=self.app,
