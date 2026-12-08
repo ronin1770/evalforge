@@ -1,6 +1,10 @@
 """Shared Pytest fixtures."""
 
+import os
+
 import pytest
+
+os.environ.setdefault("JWT_SIGNING_KEY", "test-key-material-that-is-at-least-32-bytes")
 
 from app.core.config import Settings
 from app.main import create_app

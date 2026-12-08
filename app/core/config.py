@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -31,6 +31,19 @@ class Settings(BaseSettings):
     migration_database_url: str = (
         "postgresql+psycopg://evalforge_migrator:change-me@localhost:5432/evalforge"
     )
+    jwt_signing_key: SecretStr
+    jwt_issuer: str = "evalforge"
+    jwt_audience: str = "evalforge-api"
+    access_token_minutes: int = 15
+    refresh_session_days: int = 7
+    max_request_body_bytes: int = 16 * 1024
+    max_argon2_concurrency: int = 4
+    registration_rate_limit_per_ip: int = 10
+    login_rate_limit_per_ip: int = 20
+    login_rate_limit_per_email_ip: int = 5
+    refresh_rate_limit_per_ip: int = 30
+    logout_rate_limit_per_ip: int = 30
+    trusted_proxy_ips: str = ""
 
     @field_validator("log_level")
     @classmethod
@@ -50,6 +63,39 @@ class Settings(BaseSettings):
         if not value.startswith("/") or value.endswith("/"):
             raise ValueError("api_v1_prefix must start with '/' and not end with '/'")
         return value
+
+    @field_validator("jwt_signing_key")
+    @classmethod
+    def validate_signing_key(cls, value: SecretStr) -> SecretStr:
+        """Require enough key material for HS256."""
+        if len(value.get_secret_value().encode("utf-8")) < 32:
+            raise ValueError("jwt_signing_key must contain at least 32 bytes")
+        return value
+
+    @field_validator(
+        "access_token_minutes",
+        "refresh_session_days",
+        "max_request_body_bytes",
+        "max_argon2_concurrency",
+        "registration_rate_limit_per_ip",
+        "login_rate_limit_per_ip",
+        "login_rate_limit_per_email_ip",
+        "refresh_rate_limit_per_ip",
+        "logout_rate_limit_per_ip",
+    )
+    @classmethod
+    def validate_positive_integer(cls, value: int) -> int:
+        """Reject unsafe disabled or negative security limits."""
+        if value <= 0:
+            raise ValueError("security limits and lifetimes must be positive")
+        return value
+
+    @property
+    def trusted_proxy_ip_set(self) -> frozenset[str]:
+        """Return the configured exact-match proxy allowlist."""
+        return frozenset(
+            item.strip() for item in self.trusted_proxy_ips.split(",") if item.strip()
+        )
 
 
 @lru_cache

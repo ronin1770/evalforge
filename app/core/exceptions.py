@@ -27,6 +27,22 @@ class ApplicationError(Exception):
         self.status_code = status_code
 
 
+class APIContractError(Exception):
+    """An error with the compact response contract used by authentication."""
+
+    def __init__(
+        self,
+        detail: str,
+        *,
+        status_code: int,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.status_code = status_code
+        self.headers = headers or {}
+
+
 def error_response(*, status_code: int, code: str, message: str) -> JSONResponse:
     """Build the standard API error response."""
     content: dict[str, dict[str, Any]] = {
@@ -49,10 +65,27 @@ async def application_error_handler(
     )
 
 
+async def api_contract_error_handler(
+    _request: Request, exc: APIContractError
+) -> JSONResponse:
+    """Return an authentication error without reflecting submitted values."""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+        headers=exc.headers,
+    )
+
+
 async def validation_error_handler(
-    _request: Request, _exc: RequestValidationError
+    request: Request, _exc: RequestValidationError
 ) -> JSONResponse:
     """Return a stable response for invalid request data."""
+    auth_prefix = f"{request.app.state.settings.api_v1_prefix}/auth"
+    if request.url.path.startswith(auth_prefix):
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"detail": "Invalid request"},
+        )
     return error_response(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
         code="validation_error",
@@ -90,6 +123,7 @@ async def unexpected_error_handler(request: Request, exc: Exception) -> JSONResp
 def register_exception_handlers(application: FastAPI) -> None:
     """Register all centralized exception handlers."""
     application.add_exception_handler(ApplicationError, application_error_handler)
+    application.add_exception_handler(APIContractError, api_contract_error_handler)
     application.add_exception_handler(RequestValidationError, validation_error_handler)
     application.add_exception_handler(StarletteHTTPException, http_error_handler)
     application.add_exception_handler(Exception, unexpected_error_handler)
