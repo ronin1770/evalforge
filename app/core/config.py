@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+psycopg://evalforge_app:change-me@localhost:5432/evalforge"
     )
+    migration_database_url: str = (
+        "postgresql+psycopg://evalforge_migrator:change-me@localhost:5432/evalforge"
+    )
 
     @field_validator("log_level")
     @classmethod
