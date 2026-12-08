@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logos/eval-forge-long.png" alt="EvalForge logo" width="650">
+</p>
+
 # EvalForge
 
 **An open-source, human-first LLM evaluation framework built with Python.**
