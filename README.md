@@ -246,7 +246,7 @@ Create the local environment file and update its PostgreSQL connection values as
 needed. The API does not connect to the database during startup in P1-01.
 
 ```bash
-cp .env.example .env
+cp --no-clobber .env.example .env
 ```
 
 Start the development server from the repository root:
@@ -268,9 +268,8 @@ Expected response:
 {"status":"ok","service":"EvalForge"}
 ```
 
-Application endpoints will be mounted under `/api/v1`. Database models, Alembic
-migrations and PostgreSQL row-level security will be introduced in P1-02; the API
-does not create database tables at startup.
+Application endpoints will be mounted under `/api/v1`. The API does not create
+database tables at startup.
 
 Run the automated tests and code-quality checks:
 
@@ -279,6 +278,81 @@ pytest
 ruff check .
 python -m pip check
 ```
+
+## PostgreSQL database setup and migrations
+
+EvalForge targets PostgreSQL 17 and separates database ownership, provisioning,
+migration and runtime access. Run the idempotent role setup as the PostgreSQL
+administrator:
+
+```bash
+sudo -u postgres psql --file scripts/create_roles.sql
+```
+
+Assign local passwords interactively so they are not stored in shell history or
+the repository:
+
+```bash
+sudo -u postgres psql
+```
+
+```sql
+\password evalforge_provisioner
+\password evalforge_migrator
+\password evalforge_app
+\q
+```
+
+Provision the database and `evalforge` schema with the provisioning login. This
+command is safe to repeat and prompts for the provisioning password:
+
+```bash
+psql --host 127.0.0.1 \
+  --username evalforge_provisioner \
+  --dbname postgres \
+  --set database_name=evalforge \
+  --file scripts/init_database.sql \
+  --password
+```
+
+If `.env` does not exist, copy the example without overwriting any existing local
+configuration. Replace both `change-me` placeholders with the URL-encoded
+passwords for their respective roles, and apply the migrations:
+
+```bash
+cp --no-clobber .env.example .env
+alembic upgrade head
+alembic current
+```
+
+The current migration creates the `users`, `tenants`, `roles`, `memberships`,
+`refresh_tokens` and `audit_logs` tables in the `evalforge` schema. It also seeds
+the global `owner`, `admin`, `evaluator` and `viewer` roles. Inspect the resulting
+tables with:
+
+```bash
+psql --host 127.0.0.1 --username evalforge_migrator \
+  --dbname evalforge --command '\dt evalforge.*' --password
+```
+
+Verify that the API login can connect but cannot create persistent tables:
+
+```bash
+python -m scripts.verify_database
+```
+
+To verify migration reversibility, provision a disposable database with
+`scripts/init_database.sql`, point `MIGRATION_DATABASE_URL` and `DATABASE_URL` in
+your local `.env` to that database, then run:
+
+```bash
+alembic upgrade head
+alembic downgrade base
+alembic upgrade head
+```
+
+Do not run the downgrade check against a database containing valuable data.
+Tenant row-level security policies remain deferred to P1-09.
 
 ## Security and Responsible Evaluation
 

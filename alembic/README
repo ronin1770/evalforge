@@ -1,0 +1,9 @@
+EvalForge database migrations.
+
+Create revisions with:
+
+    alembic revision --autogenerate -m "description"
+
+Apply revisions with:
+
+    alembic upgrade head
