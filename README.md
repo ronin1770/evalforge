@@ -138,7 +138,107 @@ Model identifiers and execution parameters will be configurable. Access to comme
 
 ## Getting Started
 
-The project is currently in its initial development phase. Installation instructions, configuration examples and sample datasets will be added with the first runnable release.
+The project is currently in its initial development phase. Follow the prerequisite
+installation steps below to prepare the local development environment.
+
+## Pre-requisite installation
+
+> **Python version:** These instructions use Python 3.10.12. This does not meet the
+> Python 3.12+ requirement currently stated in the Phase 0 issue; update either the
+> local Python version or the issue requirement before considering Phase 0 complete.
+
+Install Python virtual-environment support, pip and Git:
+
+```bash
+sudo apt update
+sudo apt install -y python3.10-venv python3-pip git
+```
+
+Verify the installed Python and Git versions:
+
+```bash
+python3 --version
+git --version
+```
+
+From the EvalForge repository root, create and activate a virtual environment:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+Confirm that the active Python interpreter belongs to the virtual environment:
+
+```bash
+which python
+python --version
+```
+
+The interpreter path should end in `.venv/bin/python`, and the version should be
+Python 3.10.12. Upgrade the Python packaging tools:
+
+```bash
+python -m pip install --upgrade pip setuptools wheel
+```
+
+Create `requirements.txt` with the Phase 0 dependencies:
+
+```bash
+cat > requirements.txt <<'EOF'
+fastapi
+uvicorn[standard]
+
+sqlalchemy
+alembic
+psycopg[binary]
+
+pydantic
+pydantic-settings
+
+openai
+anthropic
+
+pytest
+ruff
+httpx
+EOF
+```
+
+Install and validate the dependencies:
+
+```bash
+python -m pip install -r requirements.txt
+python -m pip check
+```
+
+Verify the core imports and development tools:
+
+```bash
+python -c "import fastapi, sqlalchemy, pydantic, openai, anthropic; print('Core imports successful')"
+pytest --version
+ruff --version
+uvicorn --version
+```
+
+When tests and application files are available, run the project checks:
+
+```bash
+pytest
+ruff check .
+```
+
+Deactivate the environment when finished:
+
+```bash
+deactivate
+```
+
+Reactivate it when returning to the project:
+
+```bash
+source .venv/bin/activate
+```
 
 ## Security and Responsible Evaluation
 
