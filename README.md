@@ -435,3 +435,32 @@ The intended license is MIT. A LICENSE file will be added to formalize the open-
 Initiated by **Farhan Munir** as an open-source AI engineering and reliability research initiative associated with [FAMRO LLC](https://famro-llc.com/).
 
 The project aims to advance practical AI evaluation, transparent LLM benchmarking and dependable production AI systems through open-source engineering and reproducible research.
+
+### User management
+
+These routes use the default `/api/v1` prefix and require an active account
+authenticated with a bearer token.
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| GET | `/users/me` | Returns ID, email, display name, account status, and UTC creation and modification timestamps. |
+| PATCH | `/users/me` | Accepts only `{"display_name": "Ada Lovelace"}`. The trimmed name must be 1–255 characters. |
+| GET | `/tenants/{tenant_id}/users` | Lists active members of an active tenant for its Owners and Admins. |
+| GET | `/tenants/{tenant_id}/users/{user_id}` | Retrieves one member under the same authorization rules. |
+
+Display names are initially `null` for existing and newly registered accounts.
+Directory responses include ID, display name, email, and global account status.
+An inactive account still appears when its membership is active.
+
+Pass `search` for a case-insensitive substring match on name or email. Results
+are ordered by user ID. The response includes `items`, `page`, `page_size`,
+and the matching `total` within the tenant. Pagination starts at page 1,
+defaults to 20 items per page, and allows up to 100. An out-of-range page
+returns an empty `items` array. Tenant access follows the P1-05 visibility
+rules. An absent user and a user outside the directory both return HTTP 404.
+
+Global account activation and deactivation are deferred until the application
+has trusted platform administrator authorization. Tenant Owner and Admin
+roles provide tenant-scoped permissions. Enabling global status changes also
+requires atomic refresh-session revocation, access-token invalidation that
+survives reactivation, and account-change auditing.
