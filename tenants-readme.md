@@ -140,3 +140,77 @@ PASS: Tenant lists, reads, and writes are isolated through the API.
 
 The script checks the final state before printing PASS. Tenant A is still active,
 and Tenant B retains its original name.
+
+## User management smoke test (P1-06)
+
+Use a local test database and a running API. From the repository root, run
+`.venv/bin/alembic upgrade head` against the same database the API uses.
+Revision `20261209_0005` adds `users.display_name`, which login also reads.
+Run the following block in Bash with `curl` and `jq` installed. It creates a
+test account and a tenant that remain in the database afterward.
+
+```bash
+(
+  set -euo pipefail
+  API=http://127.0.0.1:8000/api/v1
+  RUN="$(date +%s)-$$"
+  EMAIL="user-management-$RUN@example.com"
+  CREDENTIALS=$(jq -n --arg email "$EMAIL" \
+    '{email: $email, password: "Local-User-Test-42"}')
+
+  # Register, then log in and capture the raw access token.
+  curl -fsS "$API/auth/register" \
+    -H 'Content-Type: application/json' -d "$CREDENTIALS" | jq
+  TOKEN=$(curl -fsS "$API/auth/login" \
+    -H 'Content-Type: application/json' -d "$CREDENTIALS" |
+    jq -er '.access_token')
+  AUTH="Authorization: Bearer $TOKEN"
+
+  # Read the profile and capture the user ID for the detail request.
+  PROFILE=$(curl -fsS "$API/users/me" -H "$AUTH")
+  USER_ID=$(jq -er '.id' <<< "$PROFILE")
+  jq -e '.display_name == null' <<< "$PROFILE" >/dev/null
+  jq . <<< "$PROFILE"
+
+  # Update the display name and verify the response contains the trimmed name.
+  curl -fsS -X PATCH "$API/users/me" \
+    -H "$AUTH" -H 'Content-Type: application/json' \
+    -d '{"display_name":"  FM  "}' |
+    jq -e --arg id "$USER_ID" 'select(.id == $id and .display_name == "FM")'
+
+  # The new account starts with no visible tenants.
+  curl -fsS "$API/tenants" -H "$AUTH" | jq -e 'select(. == [])'
+
+  # Create a tenant and capture its ID. The API assigns this account as Owner.
+  TENANT_ID=$(curl -fsS "$API/tenants" \
+    -H "$AUTH" -H 'Content-Type: application/json' \
+    -d "$(jq -n --arg slug "user-directory-$RUN" \
+      '{name: "User Directory Test", slug: $slug}')" | jq -er '.id')
+  printf 'Tenant ID: %s\n' "$TENANT_ID"
+
+  # Search by display name without matching case. Expect one result.
+  curl -fsS -G "$API/tenants/$TENANT_ID/users" -H "$AUTH" \
+    --data-urlencode 'search=fm' --data-urlencode 'page_size=1' |
+    jq -e --arg id "$USER_ID" \
+      'select(.total == 1 and .page == 1 and .page_size == 1 and
+        (.items | map(.id) == [$id]))'
+
+  # Retrieve the same user through the tenant directory.
+  curl -fsS "$API/tenants/$TENANT_ID/users/$USER_ID" -H "$AUTH" |
+    jq -e --arg id "$USER_ID" --arg email "$EMAIL" \
+      'select(. == {id: $id, email: $email, display_name: "FM", is_active: true})'
+
+  echo 'PASS: Profile update, directory search, and user lookup.'
+)
+```
+
+Profile and directory requests return HTTP 200 when the checks pass. For an
+existing tenant, use an account with an active Owner or Admin membership. The
+directory returns HTTP 404 when the tenant is unavailable to the account and
+HTTP 403 when the active member lacks the required role. A search with no
+matches returns HTTP 200 with an empty `items` array.
+
+For automated coverage, run
+`.venv/bin/python -m pytest tests/test_user_api.py -q -rs`. The PostgreSQL
+integration test uses the two database URLs described under
+[Automated tests](#automated-tests).
