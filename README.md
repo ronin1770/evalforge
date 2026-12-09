@@ -408,6 +408,12 @@ curl --request POST http://127.0.0.1:8000/api/v1/auth/login \
 Passwords and raw tokens must never be written to logs. Token responses include
 `Cache-Control: no-store`.
 
+## Tenant management
+
+P1-05 adds tenant workspaces with membership-scoped access and an Owner assigned
+at creation. The tenant guide covers the API, lifecycle rules, and a two-tenant
+isolation test. [Tenant management guide](tenants-readme.md)
+
 ## Security and Responsible Evaluation
 
 Tenant data isolation, secure API credential handling and evaluation traceability are foundational design requirements. Private prompts, customer responses and evaluation datasets must not be published without authorization.
