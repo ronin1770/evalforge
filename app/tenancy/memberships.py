@@ -7,17 +7,16 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ApplicationError
 from app.db.models import Membership, Role, User
-from app.tenancy.access import TenantAccess
+from app.tenancy.access import TenantContext, tenant_scoped
 from app.tenancy.permissions import MembershipRole, Permission, has_permission
 
 
 def list_memberships(
-    session: Session, tenant_id: UUID, limit: int, offset: int
+    session: Session, context: TenantContext, limit: int, offset: int
 ) -> list[Membership]:
     query = (
-        select(Membership)
+        tenant_scoped(select(Membership), Membership, context)
         .options(joinedload(Membership.role))
-        .where(Membership.tenant_id == tenant_id)
         .order_by(Membership.created_at, Membership.id)
         .limit(limit)
         .offset(offset)
@@ -37,9 +36,9 @@ def check_owner_permissions(caller_role: str, *roles: str | None) -> None:
 
 
 def add_membership(
-    session: Session, access: TenantAccess, user_id: UUID, role: MembershipRole
+    session: Session, access: TenantContext, user_id: UUID, role: MembershipRole
 ) -> Membership:
-    tenant_id = access.tenant.id
+    tenant_id = access.tenant_id
     check_owner_permissions(access.role, role)
     if (
         session.scalar(select(User.id).where(User.id == user_id, User.is_active))
@@ -72,17 +71,17 @@ def add_membership(
 
 def update_membership(
     session: Session,
-    access: TenantAccess,
+    access: TenantContext,
     membership_id: UUID,
     *,
     role: MembershipRole | None,
     status: str | None,
 ) -> Membership:
-    tenant_id = access.tenant.id
+    tenant_id = access.tenant_id
     membership = session.scalar(
-        select(Membership)
+        tenant_scoped(select(Membership), Membership, access)
         .options(joinedload(Membership.role))
-        .where(Membership.tenant_id == tenant_id, Membership.id == membership_id)
+        .where(Membership.id == membership_id)
     )
     if membership is None:
         raise ApplicationError(

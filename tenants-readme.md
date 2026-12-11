@@ -36,9 +36,9 @@ Repeating either lifecycle action in its target state preserves timestamps.
 The Owner exception for inactive tenants applies to tenant metadata and lifecycle.
 
 Tenant HTTP queries enforce membership and lifecycle authorization at the
-application layer. Database row-level security is tracked in the dedicated
-tenant-isolation issue. Experiment and evaluation resources will need their own
-tenant-scoped queries, database ownership constraints, and isolation tests.
+application layer. PostgreSQL row-level security is optional defense in depth.
+Experiment and evaluation resources will need their own tenant-scoped queries,
+database ownership constraints, and isolation tests.
 
 ## Automated tests
 
@@ -243,3 +243,117 @@ For automated coverage, run
 `.venv/bin/python -m pytest tests/test_user_api.py -q -rs`. The PostgreSQL
 integration test uses the two database URLs described under
 [Automated tests](#automated-tests).
+
+## Tenant context and data isolation smoke test (P1-09)
+
+This is the third manual tenant test. Start with a migrated database and the API
+running at `http://127.0.0.1:8000`. Run the block in Bash with `curl` and `jq`
+installed. It registers three accounts from scratch; no login is needed before
+starting. The accounts, tenants, and memberships remain in the API database. Use
+a local test database if you do not want these records in your regular database.
+
+```bash
+(
+  set -euo pipefail
+  API='http://127.0.0.1:8000/api/v1'
+  RUN="$(date +%s)-$$"
+  read -rsp 'Password for the three test accounts: ' TEST_PASSWORD
+  printf '\n'
+
+  register_and_login() {
+    local payload
+    payload=$(jq -n --arg email "$1" --arg password "$TEST_PASSWORD" \
+      '{email: $email, password: $password}')
+    curl -fsS "$API/auth/register" -H 'Content-Type: application/json' \
+      --data-binary "$payload" >/dev/null
+    curl -fsS "$API/auth/login" -H 'Content-Type: application/json' \
+      --data-binary "$payload" | jq -er '.access_token'
+  }
+
+  create_tenant() {
+    curl -fsS "$API/tenants" -H "Authorization: Bearer $1" \
+      -H 'Content-Type: application/json' \
+      --data-binary "$(jq -n --arg slug "$2" \
+        '{name: "P1-09 test", slug: $slug}')" | jq -er '.id'
+  }
+
+  check_status() {
+    local expected="$1" label="$2" actual
+    shift 2
+    actual=$(curl -sS -o /dev/null -w '%{http_code}' "$@")
+    printf '%-40s HTTP %s (expected %s)\n' "$label" "$actual" "$expected"
+    [[ "$actual" == "$expected" ]]
+  }
+
+  TOKEN_A=$(register_and_login "p109-owner-a-$RUN@example.com")
+  TOKEN_B=$(register_and_login "p109-owner-b-$RUN@example.com")
+  TOKEN_SHARED=$(register_and_login "p109-shared-$RUN@example.com")
+  unset TEST_PASSWORD
+  AUTH_A="Authorization: Bearer $TOKEN_A"
+  AUTH_B="Authorization: Bearer $TOKEN_B"
+  AUTH_SHARED="Authorization: Bearer $TOKEN_SHARED"
+  SHARED_ID=$(curl -fsS "$API/users/me" -H "$AUTH_SHARED" | jq -er '.id')
+  TENANT_A=$(create_tenant "$TOKEN_A" "p109-a-$RUN")
+  TENANT_B=$(create_tenant "$TOKEN_B" "p109-b-$RUN")
+  A="$API/tenants/$TENANT_A"
+  B="$API/tenants/$TENANT_B"
+
+  check_status 401 'No token' "$A"
+  check_status 200 'Owner A reads A' "$A" -H "$AUTH_A"
+  check_status 404 'Owner A cannot read B' "$B" -H "$AUTH_A"
+
+  MEMBERSHIP_A=$(curl -fsS "$A/memberships" -H "$AUTH_A" \
+    -H 'Content-Type: application/json' \
+    --data-binary "$(jq -n --arg user_id "$SHARED_ID" \
+      '{user_id: $user_id, role: "admin"}')" | jq -er '.id')
+  curl -fsS "$B/memberships" -H "$AUTH_B" \
+    -H 'Content-Type: application/json' \
+    --data-binary "$(jq -n --arg user_id "$SHARED_ID" \
+      '{user_id: $user_id, role: "viewer"}')" >/dev/null
+
+  check_status 200 'Shared user reads A' "$A" -H "$AUTH_SHARED"
+  check_status 200 'Shared user reads B' "$B" -H "$AUTH_SHARED"
+  check_status 200 'Shared admin lists A members' \
+    "$A/memberships" -H "$AUTH_SHARED"
+  check_status 403 'Shared viewer cannot list B members' \
+    "$B/memberships" -H "$AUTH_SHARED"
+  check_status 404 'Owner A cannot list B members' \
+    "$B/memberships" -H "$AUTH_A"
+  check_status 404 'A membership ID cannot update B' \
+    -X PATCH "$B/memberships/$MEMBERSHIP_A" -H "$AUTH_B" \
+    -H 'Content-Type: application/json' --data-binary '{"role":"viewer"}'
+  check_status 404 'Owner A cannot create in B' \
+    -X POST "$B/memberships" -H "$AUTH_A" \
+    -H 'Content-Type: application/json' \
+    --data-binary "$(jq -n --arg user_id "$SHARED_ID" \
+      '{user_id: $user_id, role: "admin"}')"
+  check_status 404 'Shared user in A is not in B directory' \
+    "$B/users/$(curl -fsS "$A/memberships" -H "$AUTH_A" |
+      jq -er '.[] | select(.role == "owner") | .user_id')" -H "$AUTH_B"
+  check_status 422 'Invalid tenant ID' \
+    "$API/tenants/invalid/memberships" -H "$AUTH_A"
+  echo 'PASS: Tenant context and existing-resource isolation checks.'
+)
+```
+
+Access tokens expire after 15 minutes by default. If the script pauses long
+enough to receive HTTP 401 after login, rerun it with fresh test accounts.
+
+For automated checks, run:
+
+```bash
+.venv/bin/ruff check app tests/test_tenant_context.py
+.venv/bin/python -m pytest -q
+```
+
+The PostgreSQL integration tests require `TENANT_TEST_DATABASE_URL` and
+`TENANT_TEST_ADMIN_DATABASE_URL` to point to a migrated, disposable test
+database. Without those settings, pytest skips the database-backed isolation
+tests. See [Automated tests](#automated-tests) for setup.
+
+The current implementation isolates existing tenant metadata, memberships, and
+user-directory operations. It provides a validated tenant context and reusable
+query scoping for future tenant-owned resources. Experiment and evaluation
+models and APIs do not exist yet, so their list, read, create, update, delete,
+and related-resource isolation still need implementation and dedicated tests
+when those resources are designed. This test does not claim to verify them.

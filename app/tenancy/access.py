@@ -12,9 +12,23 @@ from app.tenancy.permissions import ROLE_PERMISSIONS, Permission, has_permission
 
 
 @dataclass(frozen=True)
-class TenantAccess:
+class TenantContext:
+    """Validated tenant selection and current role for one request."""
+
     tenant: Tenant
     role: str
+
+    @property
+    def tenant_id(self) -> UUID:
+        return self.tenant.id
+
+
+def tenant_scoped(query: Select, model: type, context: TenantContext) -> Select:
+    """Constrain a tenant-owned model query with validated tenant context."""
+    tenant_column = getattr(model, "tenant_id", None)
+    if tenant_column is None:
+        raise TypeError(f"{model.__name__} is not tenant-owned")
+    return query.where(tenant_column == context.tenant_id)
 
 
 def tenant_memberships(user_id: UUID) -> Select[tuple[Tenant, str]]:
@@ -50,13 +64,13 @@ def require_tenant(
     permission: Permission,
     allow_inactive: bool = False,
     for_update: bool = False,
-) -> TenantAccess:
+) -> TenantContext:
     """Authorize a tenant action and serialize writes on the tenant row."""
     query = tenant_memberships(user_id).where(Tenant.id == tenant_id)
     if not allow_inactive:
         query = query.where(Tenant.is_active)
 
-    def check_access() -> TenantAccess:
+    def check_access() -> TenantContext:
         row = session.execute(query).one_or_none()
         if row is not None:
             tenant, role = row
@@ -64,7 +78,7 @@ def require_tenant(
                 role, Permission.READ_INACTIVE_TENANT
             ):
                 if has_permission(role, permission):
-                    return TenantAccess(tenant, role)
+                    return TenantContext(tenant, role)
                 raise ApplicationError(
                     "Insufficient tenant permissions.",
                     code="tenant_forbidden",
