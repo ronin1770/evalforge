@@ -12,12 +12,12 @@ from sqlalchemy.orm import Session
 from app.auth.dependencies import get_current_user
 from app.db.models import User
 from app.db.session import get_async_db_session
-from app.tenancy.access import TenantAccess, require_tenant
+from app.tenancy.access import TenantContext, require_tenant
 from app.tenancy.permissions import Permission
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 DatabaseSession = Annotated[Session, Depends(get_async_db_session)]
-TenantAuthorization = Callable[[], Awaitable[TenantAccess]]
+TenantAuthorization = Callable[[], Awaitable[TenantContext]]
 
 TENANT_ACCESS_RESPONSES = {
     401: {"description": "Authentication required"},

@@ -19,6 +19,7 @@ from app.api.v1.authorization import (
 )
 from app.core.exceptions import ApplicationError
 from app.db.models import Membership, User
+from app.tenancy.access import TenantContext, tenant_scoped
 from app.tenancy.permissions import Permission
 
 router = APIRouter(tags=["users"])
@@ -88,22 +89,24 @@ async def update_profile(
     )
 
 
-def directory_users(tenant_id: UUID) -> Select[tuple[User]]:
-    return (
+def directory_users(context: TenantContext) -> Select[tuple[User]]:
+    return tenant_scoped(
         select(User)
         .join(Membership, Membership.user_id == User.id)
-        .where(Membership.tenant_id == tenant_id, Membership.status == "active")
+        .where(Membership.status == "active"),
+        Membership,
+        context,
     )
 
 
 def read_directory(
     session: Session,
-    tenant_id: UUID,
+    context: TenantContext,
     search: str | None,
     page: int,
     page_size: int,
 ) -> DirectoryPage:
-    query = directory_users(tenant_id)
+    query = directory_users(context)
     if search:
         query = query.where(
             or_(
@@ -135,12 +138,14 @@ async def list_users(
 ) -> DirectoryPage:
     """List active members of an active tenant as Owner or Admin."""
     return await asyncio.to_thread(
-        read_directory, session, (await access()).tenant.id, search, page, page_size
+        read_directory, session, await access(), search, page, page_size
     )
 
 
-def read_directory_user(session: Session, tenant_id: UUID, user_id: UUID) -> User:
-    query = directory_users(tenant_id)
+def read_directory_user(
+    session: Session, context: TenantContext, user_id: UUID
+) -> User:
+    query = directory_users(context)
     user = session.scalars(query.where(User.id == user_id)).one_or_none()
     if user is None:
         raise ApplicationError(
@@ -159,5 +164,5 @@ async def get_directory_user(
 ) -> User:
     """Retrieve an active member of an active tenant as Owner or Admin."""
     return await asyncio.to_thread(
-        read_directory_user, session, (await access()).tenant.id, user_id
+        read_directory_user, session, await access(), user_id
     )

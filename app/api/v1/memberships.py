@@ -73,7 +73,7 @@ async def list_members(
 ) -> list[Membership]:
     """List tenant memberships as an owner or admin."""
     return await asyncio.to_thread(
-        list_memberships, session, (await access()).tenant.id, limit, offset
+        list_memberships, session, await access(), limit, offset
     )
 
 
