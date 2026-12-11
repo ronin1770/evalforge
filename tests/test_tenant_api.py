@@ -233,3 +233,79 @@ def test_concurrent_normalized_slug_conflict(client, tenant_db):
     with Session(engine) as session:
         tenant = session.scalars(select(Tenant).where(Tenant.slug == prefix)).one()
         assert len(tenant.memberships) == 1
+
+
+def test_tenant_membership_management(client, tenant_db):
+    _, _, prefix, user = tenant_db
+    first_id, owner = user()
+    admin_id, admin = user()
+    member_id, member = user()
+
+    def create_tenant(suffix):
+        response = client.post(
+            PATH, headers=owner, json={"name": "Research", "slug": prefix + suffix}
+        )
+        assert response.status_code == 201, response.text
+        return f"{PATH}/{response.json()['id']}/memberships"
+
+    first = create_tenant("-first")
+    second = create_tenant("-second")
+
+    def add(path, headers, user_id, role):
+        return client.post(
+            path, headers=headers, json={"user_id": str(user_id), "role": role}
+        )
+
+    def patch(path, headers, **changes):
+        return asyncio.run(
+            client._request("PATCH", path, headers=headers, json=changes)
+        )
+
+    admin_membership = add(first, owner, admin_id, "admin")
+    assert admin_membership.status_code == 201, admin_membership.text
+    assert add(first, admin, member_id, "owner").status_code == 403
+    created = add(first, admin, member_id, "viewer")
+    assert created.status_code == 201, created.text
+    assert created.json()["role"] == "viewer"
+    assert created.json()["status"] == "active"
+    assert add(first, admin, member_id, "evaluator").status_code == 409
+    assert add(second, owner, member_id, "evaluator").json()["role"] == "evaluator"
+    assert client.get(first, headers=member).status_code == 403
+    assert client.get(second, headers=admin).status_code == 404
+
+    roster = client.get(first, headers=admin).json()
+    first_owner = next(row for row in roster if row["user_id"] == str(first_id))
+    owner_path = f"{first}/{first_owner['id']}"
+    member_path = f"{first}/{created.json()['id']}"
+    assert patch(owner_path, admin, status="suspended").status_code == 403
+    assert patch(member_path, admin, role="owner").status_code == 403
+    assert (
+        patch(owner_path, owner, status="suspended").json()["error"]["code"]
+        == "last_active_owner"
+    )
+    assert (
+        patch(f"{second}/{created.json()['id']}", owner, role="admin").status_code
+        == 404
+    )
+
+    assert patch(member_path, admin, status="suspended").json()["status"] == "suspended"
+    restored = patch(member_path, owner, role="owner", status="active")
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["role"] == "owner"
+
+    async def demote_owners():
+        return await asyncio.gather(
+            client._request(
+                "PATCH", owner_path, headers=owner, json={"role": "viewer"}
+            ),
+            client._request(
+                "PATCH", member_path, headers=member, json={"role": "viewer"}
+            ),
+        )
+
+    responses = asyncio.run(demote_owners())
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    assert (
+        next(r for r in responses if r.status_code == 409).json()["error"]["code"]
+        == "last_active_owner"
+    )
