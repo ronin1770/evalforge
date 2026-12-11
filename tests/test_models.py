@@ -16,6 +16,16 @@ def test_all_domain_tables_are_registered() -> None:
         "roles",
         "tenants",
         "users",
+        "datasets",
+        "dataset_items",
+        "model_providers",
+        "provider_configurations",
+        "experiments",
+        "experiment_models",
+        "experiment_runs",
+        "experiment_run_items",
+        "experiment_run_models",
+        "model_responses",
     }
     assert all(model.__table__.schema == "evalforge" for model in ALL_MODELS)
 

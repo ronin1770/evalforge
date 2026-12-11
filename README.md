@@ -333,10 +333,10 @@ alembic upgrade head
 alembic current
 ```
 
-The migrations create the `users`, `tenants`, `roles`, `memberships`,
-`refresh_tokens`, `auth_rate_limits` and `audit_logs` tables in the `evalforge`
-schema. They also seed the global `owner`, `admin`, `evaluator` and `viewer`
-roles. Inspect the resulting tables with:
+The migrations create the EPIC 1 identity tables and the EPIC 2 dataset, provider,
+experiment, run, snapshot and response tables in the `evalforge` schema. They seed
+the global roles and the OpenAI, Anthropic and Google provider catalogue. The
+catalogue is read-only to the application role. Inspect the resulting tables with:
 
 ```bash
 psql --host 127.0.0.1 --username evalforge_migrator \
@@ -360,7 +360,31 @@ alembic upgrade head
 ```
 
 Do not run the downgrade check against a database containing valuable data.
-Tenant row-level security policies remain deferred to P1-09.
+EPIC 1 and EPIC 2 tenant-owned tables use PostgreSQL row-level security (RLS).
+The application sets `evalforge.user_id` and `evalforge.tenant_id` with
+transaction-local `set_config` calls after authentication and tenant selection.
+A missing context denies access to tenant rows. The application login must remain
+`NOBYPASSRLS` and must not own tables. Existing application authorization and
+query filters remain in place. Never use the migration login for isolation tests.
+
+Provider credentials are encrypted in the application with Fernet authenticated
+encryption before storage. Generate a key with:
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Set `PROVIDER_CREDENTIAL_ENCRYPTION_KEY` in the deployment environment or a
+locally protected `.env` file. Back up this key separately from database backups
+and restrict access to both copies; losing it makes stored credentials unreadable.
+The `key_version` column reserves a path for later rotation. Until rotation code
+is implemented, keep the same key for all instances and do not replace it while
+credentials encrypted with the old key remain.
+
+Run disposable-database integration tests with `TENANT_TEST_DATABASE_URL` set to
+the application-role URL and `TENANT_TEST_ADMIN_DATABASE_URL` set to a disposable
+test setup role with full schema access. The database must be migrated to head
+before running those tests.
 
 ## Tenant role-based access control
 

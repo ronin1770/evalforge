@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.audit import record_outcome
 from app.core.exceptions import ApplicationError
 from app.db.models import Membership, Role, Tenant
+from app.db.tenant_context import set_tenant
 from app.tenancy.permissions import ROLE_PERMISSIONS, Permission, has_permission
 
 
@@ -117,4 +118,5 @@ def require_tenant(
         # Re-read access and tenant state after waiting for concurrent writes.
         query = query.execution_options(populate_existing=True)
         access = check_access()
+    set_tenant(session, tenant_id)
     return access

@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models.audit_log import AuditLog
+from app.db.tenant_context import set_identity, set_tenant
 
 _ALLOWED_METADATA = frozenset(
     {"reason", "old_role", "new_role", "old_status", "new_status"}
@@ -73,6 +74,10 @@ def record_outcome(session: Session, **event: Any) -> None:
     """Persist a failed or denied event outside the business transaction."""
     bind = session.get_bind()
     with Session(bind) as audit_session:
+        if event.get("user_id") is not None:
+            set_identity(audit_session, event["user_id"])
+        if event.get("tenant_id") is not None:
+            set_tenant(audit_session, event["tenant_id"])
         record_event(audit_session, **event)
         audit_session.commit()
 

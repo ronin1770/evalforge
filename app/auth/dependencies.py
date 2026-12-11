@@ -14,6 +14,7 @@ from app.core.exceptions import APIContractError
 from app.core.security import InvalidAccessToken, decode_access_token
 from app.db.models.user import User
 from app.db.session import get_async_db_session
+from app.db.tenant_context import set_identity
 
 
 async def get_request_settings(request: Request) -> Settings:
@@ -49,4 +50,5 @@ async def get_current_user(
     user = await asyncio.to_thread(session.get, User, user_id)
     if user is None or not user.is_active:
         raise invalid_access_token()
+    await asyncio.to_thread(set_identity, session, user_id)
     return user

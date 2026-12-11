@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     migration_database_url: str = (
         "postgresql+psycopg://evalforge_migrator:change-me@localhost:5432/evalforge"
     )
+    provider_credential_encryption_key: SecretStr | None = None
     jwt_signing_key: SecretStr
     jwt_issuer: str = "evalforge"
     jwt_audience: str = "evalforge-api"

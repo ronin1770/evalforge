@@ -6,6 +6,7 @@ from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
+from app.db import tenant_context  # noqa: F401
 
 
 def create_database_engine(database_url: str) -> Engine:

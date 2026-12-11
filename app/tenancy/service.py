@@ -1,7 +1,7 @@
 """Tenant writes and their transaction boundaries."""
 
 from datetime import datetime, timezone
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -10,13 +10,15 @@ from sqlalchemy.orm import Session
 from app.audit import record_event, record_outcome
 from app.core.exceptions import ApplicationError
 from app.db.models import Membership, Role, Tenant
+from app.db.tenant_context import set_tenant
 from app.tenancy.permissions import MembershipRole
 
 
 def create_tenant(
     session: Session, user_id: UUID, *, name: str, slug: str, description: str | None
 ) -> Tenant:
-    tenant = Tenant(name=name, slug=slug, description=description)
+    tenant = Tenant(id=uuid4(), name=name, slug=slug, description=description)
+    set_tenant(session, tenant.id)
     try:
         owner_id = session.scalars(
             select(Role.id).where(Role.name == MembershipRole.OWNER.value)
