@@ -14,17 +14,36 @@ from pydantic import (
     StringConstraints,
     field_serializer,
 )
-from sqlalchemy.orm import Session
 
-from app.auth.dependencies import get_current_user
-from app.db.models import Tenant, User
-from app.db.session import get_async_db_session
-from app.tenancy.access import require_tenant, visible_tenants
+from app.api.v1.authorization import (
+    TENANT_ACCESS_RESPONSES,
+    CurrentUser,
+    DatabaseSession,
+    TenantAuthorization,
+    require_permission,
+)
+from app.db.models import Tenant
+from app.tenancy.access import visible_tenants
+from app.tenancy.permissions import Permission
 from app.tenancy.service import create_tenant, set_tenant_active, update_tenant
 
 router = APIRouter(prefix="/tenants", tags=["tenants"])
-CurrentUser = Annotated[User, Depends(get_current_user)]
-DatabaseSession = Annotated[Session, Depends(get_async_db_session)]
+TenantReader = Annotated[
+    TenantAuthorization,
+    Depends(require_permission(Permission.READ_TENANT, allow_inactive=True)),
+]
+TenantEditor = Annotated[
+    TenantAuthorization,
+    Depends(require_permission(Permission.UPDATE_TENANT, for_update=True)),
+]
+TenantLifecycleManager = Annotated[
+    TenantAuthorization,
+    Depends(
+        require_permission(
+            Permission.MANAGE_TENANT_LIFECYCLE, allow_inactive=True, for_update=True
+        )
+    ),
+]
 
 
 def reject_nul(value: str) -> str:
@@ -114,48 +133,54 @@ async def list_tenants(
     return await asyncio.to_thread(lambda: list(session.scalars(query)))
 
 
-@router.get("/{tenant_id}", response_model=TenantResponse)
-async def retrieve(
-    tenant_id: UUID, user: CurrentUser, session: DatabaseSession
-) -> Tenant:
-    """Retrieve visible tenant metadata."""
-    return await asyncio.to_thread(
-        require_tenant, session, user.id, tenant_id, allow_inactive_owner=True
-    )
+@router.get(
+    "/{tenant_id}", response_model=TenantResponse, responses=TENANT_ACCESS_RESPONSES
+)
+async def retrieve(access: TenantReader) -> Tenant:
+    """Read tenant metadata. Only owners can read inactive tenant metadata."""
+    return (await access()).tenant
 
 
-@router.patch("/{tenant_id}", response_model=TenantResponse)
+@router.patch(
+    "/{tenant_id}", response_model=TenantResponse, responses=TENANT_ACCESS_RESPONSES
+)
 async def update(
-    tenant_id: UUID,
     payload: UpdateTenantRequest,
-    user: CurrentUser,
+    access: TenantEditor,
     session: DatabaseSession,
 ) -> Tenant:
-    """Update an active tenant's editable metadata as Owner or Admin."""
+    """Update an active tenant's metadata as an owner or admin."""
     return await asyncio.to_thread(
         update_tenant,
         session,
-        user.id,
-        tenant_id,
+        (await access()).tenant,
         changes=payload.model_dump(exclude_unset=True),
     )
 
 
-@router.post("/{tenant_id}/deactivate", response_model=TenantResponse)
+@router.post(
+    "/{tenant_id}/deactivate",
+    response_model=TenantResponse,
+    responses=TENANT_ACCESS_RESPONSES,
+)
 async def deactivate(
-    tenant_id: UUID, user: CurrentUser, session: DatabaseSession
+    access: TenantLifecycleManager, session: DatabaseSession
 ) -> Tenant:
-    """Deactivate a tenant as Owner."""
+    """Deactivate a tenant as an owner."""
     return await asyncio.to_thread(
-        set_tenant_active, session, user.id, tenant_id, active=False
+        set_tenant_active, session, (await access()).tenant, active=False
     )
 
 
-@router.post("/{tenant_id}/reactivate", response_model=TenantResponse)
+@router.post(
+    "/{tenant_id}/reactivate",
+    response_model=TenantResponse,
+    responses=TENANT_ACCESS_RESPONSES,
+)
 async def reactivate(
-    tenant_id: UUID, user: CurrentUser, session: DatabaseSession
+    access: TenantLifecycleManager, session: DatabaseSession
 ) -> Tenant:
-    """Reactivate a tenant as Owner."""
+    """Reactivate a tenant as an owner."""
     return await asyncio.to_thread(
-        set_tenant_active, session, user.id, tenant_id, active=True
+        set_tenant_active, session, (await access()).tenant, active=True
     )

@@ -10,15 +10,21 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, field_serializer
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import get_current_user
+from app.api.v1.authorization import (
+    TENANT_ACCESS_RESPONSES,
+    CurrentUser,
+    DatabaseSession,
+    TenantAuthorization,
+    require_permission,
+)
 from app.core.exceptions import ApplicationError
 from app.db.models import Membership, User
-from app.db.session import get_async_db_session
-from app.tenancy.access import ADMIN, OWNER, require_tenant
+from app.tenancy.permissions import Permission
 
 router = APIRouter(tags=["users"])
-CurrentUser = Annotated[User, Depends(get_current_user)]
-DatabaseSession = Annotated[Session, Depends(get_async_db_session)]
+DirectoryReader = Annotated[
+    TenantAuthorization, Depends(require_permission(Permission.READ_DIRECTORY))
+]
 NO_NUL_PATTERN = r"^[^\x00]*$"
 
 
@@ -82,10 +88,7 @@ async def update_profile(
     )
 
 
-def directory_users(
-    session: Session, caller_id: UUID, tenant_id: UUID
-) -> Select[tuple[User]]:
-    require_tenant(session, caller_id, tenant_id, roles=(OWNER, ADMIN))
+def directory_users(tenant_id: UUID) -> Select[tuple[User]]:
     return (
         select(User)
         .join(Membership, Membership.user_id == User.id)
@@ -95,13 +98,12 @@ def directory_users(
 
 def read_directory(
     session: Session,
-    caller_id: UUID,
     tenant_id: UUID,
     search: str | None,
     page: int,
     page_size: int,
 ) -> DirectoryPage:
-    query = directory_users(session, caller_id, tenant_id)
+    query = directory_users(tenant_id)
     if search:
         query = query.where(
             or_(
@@ -119,10 +121,13 @@ def read_directory(
     return DirectoryPage(items=items, page=page, page_size=page_size, total=total)
 
 
-@router.get("/tenants/{tenant_id}/users", response_model=DirectoryPage)
+@router.get(
+    "/tenants/{tenant_id}/users",
+    response_model=DirectoryPage,
+    responses=TENANT_ACCESS_RESPONSES,
+)
 async def list_users(
-    tenant_id: UUID,
-    user: CurrentUser,
+    access: DirectoryReader,
     session: DatabaseSession,
     search: Annotated[str | None, Query(pattern=NO_NUL_PATTERN)] = None,
     page: Annotated[int, Query(ge=1)] = 1,
@@ -130,14 +135,12 @@ async def list_users(
 ) -> DirectoryPage:
     """List active members of an active tenant as Owner or Admin."""
     return await asyncio.to_thread(
-        read_directory, session, user.id, tenant_id, search, page, page_size
+        read_directory, session, (await access()).tenant.id, search, page, page_size
     )
 
 
-def read_directory_user(
-    session: Session, caller_id: UUID, tenant_id: UUID, user_id: UUID
-) -> User:
-    query = directory_users(session, caller_id, tenant_id)
+def read_directory_user(session: Session, tenant_id: UUID, user_id: UUID) -> User:
+    query = directory_users(tenant_id)
     user = session.scalars(query.where(User.id == user_id)).one_or_none()
     if user is None:
         raise ApplicationError(
@@ -146,11 +149,15 @@ def read_directory_user(
     return user
 
 
-@router.get("/tenants/{tenant_id}/users/{user_id}", response_model=DirectoryUser)
+@router.get(
+    "/tenants/{tenant_id}/users/{user_id}",
+    response_model=DirectoryUser,
+    responses=TENANT_ACCESS_RESPONSES,
+)
 async def get_directory_user(
-    tenant_id: UUID, user_id: UUID, user: CurrentUser, session: DatabaseSession
+    user_id: UUID, access: DirectoryReader, session: DatabaseSession
 ) -> User:
     """Retrieve an active member of an active tenant as Owner or Admin."""
     return await asyncio.to_thread(
-        read_directory_user, session, user.id, tenant_id, user_id
+        read_directory_user, session, (await access()).tenant.id, user_id
     )
