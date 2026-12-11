@@ -21,6 +21,7 @@ from app.core.security import (
 )
 from app.db.models.refresh_token import RefreshToken
 from app.db.models.user import User
+from app.db.tenant_context import set_identity
 
 
 class InvalidCredentials(Exception):
@@ -59,6 +60,7 @@ def register_user(session: Session, *, email: str, password: str) -> User:
     session.add(user)
     try:
         session.flush()
+        set_identity(session, user.id)
         record_event(
             session,
             action="user.create",
@@ -127,6 +129,7 @@ def login(
             expires_at=now + timedelta(days=settings.refresh_session_days),
         )
     )
+    set_identity(session, user.id)
     record_event(
         session,
         action="auth.login",
