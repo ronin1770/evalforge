@@ -7,17 +7,29 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import AliasPath, BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy.orm import Session
 
-from app.auth.dependencies import get_current_user
-from app.db.models import Membership, User
-from app.db.session import get_async_db_session
+from app.api.v1.authorization import (
+    TENANT_ACCESS_RESPONSES,
+    DatabaseSession,
+    TenantAuthorization,
+    require_permission,
+)
+from app.db.models import Membership
 from app.tenancy.memberships import add_membership, list_memberships, update_membership
+from app.tenancy.permissions import MembershipRole, Permission
 
-router = APIRouter(prefix="/tenants/{tenant_id}/memberships", tags=["memberships"])
-CurrentUser = Annotated[User, Depends(get_current_user)]
-DatabaseSession = Annotated[Session, Depends(get_async_db_session)]
-MembershipRole = Literal["owner", "admin", "evaluator", "viewer"]
+router = APIRouter(
+    prefix="/tenants/{tenant_id}/memberships",
+    tags=["memberships"],
+    responses=TENANT_ACCESS_RESPONSES,
+)
+MembershipReader = Annotated[
+    TenantAuthorization, Depends(require_permission(Permission.MANAGE_MEMBERSHIPS))
+]
+MembershipEditor = Annotated[
+    TenantAuthorization,
+    Depends(require_permission(Permission.MANAGE_MEMBERSHIPS, for_update=True)),
+]
 ManagedStatus = Literal["active", "suspended"]
 
 
@@ -54,42 +66,41 @@ class MembershipResponse(BaseModel):
 
 @router.get("", response_model=list[MembershipResponse])
 async def list_members(
-    tenant_id: UUID,
-    user: CurrentUser,
+    access: MembershipReader,
     session: DatabaseSession,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
 ) -> list[Membership]:
+    """List tenant memberships as an owner or admin."""
     return await asyncio.to_thread(
-        list_memberships, session, user.id, tenant_id, limit, offset
+        list_memberships, session, (await access()).tenant.id, limit, offset
     )
 
 
 @router.post("", response_model=MembershipResponse, status_code=201)
 async def add_member(
-    tenant_id: UUID,
     payload: AddMembershipRequest,
-    user: CurrentUser,
+    access: MembershipEditor,
     session: DatabaseSession,
 ) -> Membership:
+    """Add a member as an owner or admin. Only owners can grant ownership."""
     return await asyncio.to_thread(
-        add_membership, session, user.id, tenant_id, payload.user_id, payload.role
+        add_membership, session, await access(), payload.user_id, payload.role
     )
 
 
 @router.patch("/{membership_id}", response_model=MembershipResponse)
 async def update_member(
-    tenant_id: UUID,
     membership_id: UUID,
     payload: UpdateMembershipRequest,
-    user: CurrentUser,
+    access: MembershipEditor,
     session: DatabaseSession,
 ) -> Membership:
+    """Update member roles or status. Only owners can modify owner memberships."""
     return await asyncio.to_thread(
         update_membership,
         session,
-        user.id,
-        tenant_id,
+        await access(),
         membership_id,
         role=payload.role,
         status=payload.status,

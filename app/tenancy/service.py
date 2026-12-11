@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import ApplicationError
 from app.db.models import Membership, Role, Tenant
-from app.tenancy.access import ADMIN, OWNER, require_tenant
+from app.tenancy.permissions import MembershipRole
 
 
 def create_tenant(
@@ -17,7 +17,9 @@ def create_tenant(
 ) -> Tenant:
     tenant = Tenant(name=name, slug=slug, description=description)
     try:
-        owner_id = session.scalars(select(Role.id).where(Role.name == OWNER)).one()
+        owner_id = session.scalars(
+            select(Role.id).where(Role.name == MembershipRole.OWNER.value)
+        ).one()
         session.add(tenant)
         session.flush()
         session.add(Membership(user_id=user_id, tenant_id=tenant.id, role_id=owner_id))
@@ -38,14 +40,10 @@ def create_tenant(
 
 def update_tenant(
     session: Session,
-    user_id: UUID,
-    tenant_id: UUID,
+    tenant: Tenant,
     *,
     changes: dict[str, str | None],
 ) -> Tenant:
-    tenant = require_tenant(
-        session, user_id, tenant_id, roles=(OWNER, ADMIN), for_update=True
-    )
     if (name := changes.get("name")) is not None:
         tenant.name = name
     if "description" in changes:
@@ -56,17 +54,7 @@ def update_tenant(
     return tenant
 
 
-def set_tenant_active(
-    session: Session, user_id: UUID, tenant_id: UUID, *, active: bool
-) -> Tenant:
-    tenant = require_tenant(
-        session,
-        user_id,
-        tenant_id,
-        roles=(OWNER,),
-        allow_inactive_owner=True,
-        for_update=True,
-    )
+def set_tenant_active(session: Session, tenant: Tenant, *, active: bool) -> Tenant:
     if tenant.is_active != active:
         now = datetime.now(timezone.utc)
         tenant.is_active = active

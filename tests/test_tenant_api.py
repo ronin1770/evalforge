@@ -309,3 +309,54 @@ def test_tenant_membership_management(client, tenant_db):
         next(r for r in responses if r.status_code == 409).json()["error"]["code"]
         == "last_active_owner"
     )
+
+
+def test_rbac_changes_apply_to_existing_token(client, tenant_db):
+    _, _, prefix, user = tenant_db
+    _, owner = user()
+    member_id, member = user()
+
+    def create(suffix):
+        response = client.post(
+            PATH, headers=owner, json={"name": "RBAC", "slug": prefix + suffix}
+        )
+        assert response.status_code == 201, response.text
+        return f"{PATH}/{response.json()['id']}"
+
+    first, second = create("-one"), create("-two")
+    for tenant, role in ((first, "viewer"), (second, "admin")):
+        response = client.post(
+            f"{tenant}/memberships",
+            headers=owner,
+            json={"user_id": str(member_id), "role": role},
+        )
+        assert response.status_code == 201, response.text
+        if tenant == first:
+            membership_id = response.json()["id"]
+
+    membership = f"{first}/memberships/{membership_id}"
+
+    def patch(url, headers, **changes):
+        return asyncio.run(client._request("PATCH", url, headers=headers, json=changes))
+
+    assert client.get(f"{first}/memberships").status_code == 401
+    assert client.get(first, headers=member).status_code == 200
+    assert patch(membership, member, role="admin").status_code == 403
+    assert patch(first, member, name="Denied").status_code == 403
+    assert patch(second, member, name="Allowed").status_code == 200
+    assert client.get(f"{first}/users", headers=member).status_code == 403
+    assert client.get(f"{second}/users", headers=member).status_code == 200
+
+    assert patch(membership, owner, role="admin").status_code == 200
+    assert client.get(f"{first}/users", headers=member).status_code == 200
+    assert client.get(f"{first}/memberships", headers=member).status_code == 200
+    assert patch(membership, member, role="owner").status_code == 403
+
+    assert patch(membership, owner, role="evaluator").status_code == 200
+    assert client.get(first, headers=member).status_code == 200
+    assert client.get(f"{first}/memberships", headers=member).status_code == 403
+
+    assert patch(membership, owner, status="suspended").status_code == 200
+    assert client.get(first, headers=member).status_code == 404
+    assert client.get(f"{first}/users", headers=member).status_code == 404
+    assert client.get(f"{second}/users", headers=member).status_code == 200

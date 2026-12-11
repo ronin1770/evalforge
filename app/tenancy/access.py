@@ -1,5 +1,6 @@
-"""Membership-scoped tenant queries shared by tenant authorization checks."""
+"""Resolve and authorize active tenant memberships."""
 
+from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import Select, or_, select
@@ -7,13 +8,16 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import ApplicationError
 from app.db.models import Membership, Role, Tenant
+from app.tenancy.permissions import ROLE_PERMISSIONS, Permission, has_permission
 
-OWNER = "owner"
-ADMIN = "admin"
+
+@dataclass(frozen=True)
+class TenantAccess:
+    tenant: Tenant
+    role: str
 
 
 def tenant_memberships(user_id: UUID) -> Select[tuple[Tenant, str]]:
-    """Resolve tenant roles from active memberships for the authenticated user."""
     return (
         select(Tenant, Role.name)
         .join(Membership, Membership.tenant_id == Tenant.id)
@@ -23,8 +27,19 @@ def tenant_memberships(user_id: UUID) -> Select[tuple[Tenant, str]]:
 
 
 def visible_tenants(user_id: UUID) -> Select[tuple[Tenant, str]]:
-    """Include inactive tenant metadata only for active Owners."""
-    return tenant_memberships(user_id).where(or_(Tenant.is_active, Role.name == OWNER))
+    readers = [
+        role
+        for role in ROLE_PERMISSIONS
+        if has_permission(role, Permission.READ_TENANT)
+    ]
+    inactive_readers = [
+        role
+        for role in ROLE_PERMISSIONS
+        if has_permission(role, Permission.READ_INACTIVE_TENANT)
+    ]
+    return tenant_memberships(user_id).where(
+        Role.name.in_(readers), or_(Tenant.is_active, Role.name.in_(inactive_readers))
+    )
 
 
 def require_tenant(
@@ -32,28 +47,39 @@ def require_tenant(
     user_id: UUID,
     tenant_id: UUID,
     *,
-    roles: tuple[str, ...] = (),
-    allow_inactive_owner: bool = False,
+    permission: Permission,
+    allow_inactive: bool = False,
     for_update: bool = False,
-) -> Tenant:
-    """Check membership, lifecycle and optionally the member's role."""
-    query = (
-        visible_tenants(user_id)
-        if allow_inactive_owner
-        else tenant_memberships(user_id).where(Tenant.is_active)
-    ).where(Tenant.id == tenant_id)
-    if for_update:
-        query = query.with_for_update(of=(Tenant, Membership))
-    row = session.execute(query).one_or_none()
-    if row is None:
+) -> TenantAccess:
+    """Authorize a tenant action and serialize writes on the tenant row."""
+    query = tenant_memberships(user_id).where(Tenant.id == tenant_id)
+    if not allow_inactive:
+        query = query.where(Tenant.is_active)
+
+    def check_access() -> TenantAccess:
+        row = session.execute(query).one_or_none()
+        if row is not None:
+            tenant, role = row
+            if tenant.is_active or has_permission(
+                role, Permission.READ_INACTIVE_TENANT
+            ):
+                if has_permission(role, permission):
+                    return TenantAccess(tenant, role)
+                raise ApplicationError(
+                    "Insufficient tenant permissions.",
+                    code="tenant_forbidden",
+                    status_code=403,
+                )
         raise ApplicationError(
             "Tenant not found.", code="tenant_not_found", status_code=404
         )
-    tenant, role = row
-    if roles and role not in roles:
-        raise ApplicationError(
-            "Insufficient tenant permissions.",
-            code="tenant_forbidden",
-            status_code=403,
+
+    access = check_access()
+    if for_update:
+        session.scalar(
+            select(Tenant.id).where(Tenant.id == tenant_id).with_for_update()
         )
-    return tenant
+        # Re-read access and tenant state after waiting for concurrent writes.
+        query = query.execution_options(populate_existing=True)
+        access = check_access()
+    return access

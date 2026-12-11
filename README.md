@@ -362,6 +362,32 @@ alembic upgrade head
 Do not run the downgrade check against a database containing valuable data.
 Tenant row-level security policies remain deferred to P1-09.
 
+## Tenant role-based access control
+
+Each active tenant membership grants one role. A user can hold different roles
+across tenants. The API resolves the current membership on each request, so role
+changes and suspensions take effect with the same access token.
+
+| Permission | Owner | Admin | Evaluator | Viewer |
+| --- | --- | --- | --- | --- |
+| Read active tenant metadata | Yes | Yes | Yes | Yes |
+| Read inactive tenant metadata | Yes | | | |
+| Update active tenant settings | Yes | Yes | | |
+| Deactivate or reactivate a tenant | Yes | | | |
+| Read the directory and manage non-owner memberships | Yes | Yes | | |
+| Grant ownership or modify owner memberships | Yes | | | |
+| Read experiments and results (future) | Yes | Yes | Yes | Yes |
+| Manage experiments (future) | Yes | Yes | | |
+| Perform evaluations (future) | Yes | Yes | Yes | |
+
+An authenticated user can create a tenant and becomes its first owner. Membership
+writes preserve the last active owner. Tenant routes return HTTP 401 when
+authentication is missing or invalid, 403 when a visible tenant action is
+forbidden, and 404 when the tenant or scoped resource is inaccessible or missing.
+
+See [Tenant management](tenants-readme.md) for API examples and
+`/docs` on the running application for the OpenAPI operations.
+
 ## Authentication
 
 Authentication endpoints are available below `/api/v1/auth`:
@@ -413,6 +439,9 @@ Passwords and raw tokens must never be written to logs. Token responses include
 P1-05 adds tenant workspaces with membership-scoped access and an Owner assigned
 at creation. The tenant guide covers the API, lifecycle rules, and a two-tenant
 isolation test. [Tenant management guide](tenants-readme.md)
+
+The [membership management guide](membership-management.md) covers the
+authorization flow and an end-to-end API walkthrough.
 
 ## Security and Responsible Evaluation
 
