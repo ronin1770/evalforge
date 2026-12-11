@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timezone
+from functools import partial
 from typing import Annotated
 from uuid import UUID
 
@@ -17,6 +18,7 @@ from app.api.v1.authorization import (
     TenantAuthorization,
     require_permission,
 )
+from app.audit import audited_write, record_event
 from app.core.exceptions import ApplicationError
 from app.db.models import Membership, User
 from app.tenancy.access import TenantContext, tenant_scoped
@@ -74,6 +76,14 @@ async def get_profile(user: CurrentUser) -> User:
 def save_display_name(session: Session, user: User, display_name: str) -> UserProfile:
     user.display_name = display_name
     session.flush()
+    record_event(
+        session,
+        action="user.update",
+        resource_type="user",
+        resource_id=user.id,
+        user_id=user.id,
+        status="success",
+    )
     profile = UserProfile.model_validate(user)
     session.commit()
     return profile
@@ -85,7 +95,14 @@ async def update_profile(
 ) -> UserProfile:
     """Update the authenticated user's display name."""
     return await asyncio.to_thread(
-        save_display_name, session, user, payload.display_name
+        audited_write,
+        session,
+        partial(save_display_name, session, user, payload.display_name),
+        action="user.update",
+        resource_type="user",
+        resource_id=user.id,
+        tenant_id=None,
+        user_id=user.id,
     )
 
 

@@ -3,18 +3,14 @@
 from __future__ import annotations
 
 import uuid
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from sqlalchemy import ForeignKey, Index, String, text
+from sqlalchemy import CheckConstraint, Index, String, event, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
 from app.db.models.mixins import CreatedAtMixin, UUIDPrimaryKeyMixin
-
-if TYPE_CHECKING:
-    from app.db.models.tenant import Tenant
-    from app.db.models.user import User
 
 
 class AuditLog(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
@@ -26,18 +22,20 @@ class AuditLog(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         Index("ix_audit_logs_user_created", "user_id", "created_at"),
         Index("ix_audit_logs_resource", "resource_type", "resource_id"),
         Index("ix_audit_logs_action", "action"),
+        CheckConstraint(
+            "status IN ('success', 'failure', 'denied')", name="valid_status"
+        ),
     )
 
     tenant_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("evalforge.tenants.id", ondelete="SET NULL"),
         nullable=True,
     )
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("evalforge.users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
     action: Mapped[str] = mapped_column(String(100), nullable=False)
     resource_type: Mapped[str] = mapped_column(String(100), nullable=False)
     resource_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -52,5 +50,9 @@ class AuditLog(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         server_default=text("'{}'::jsonb"),
     )
 
-    tenant: Mapped[Tenant | None] = relationship(back_populates="audit_logs")
-    user: Mapped[User | None] = relationship(back_populates="audit_logs")
+
+@event.listens_for(AuditLog, "before_update")
+@event.listens_for(AuditLog, "before_delete")
+def reject_audit_mutation(*_args: object) -> None:
+    """Keep audit rows append-only through ORM writes."""
+    raise ValueError("Audit logs are append-only")

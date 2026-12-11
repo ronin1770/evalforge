@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timezone
+from functools import partial
 from typing import Annotated
 from uuid import UUID
 
@@ -22,6 +23,7 @@ from app.api.v1.authorization import (
     TenantAuthorization,
     require_permission,
 )
+from app.audit import audited_write
 from app.db.models import Tenant
 from app.tenancy.access import visible_tenants
 from app.tenancy.permissions import Permission
@@ -146,15 +148,27 @@ async def retrieve(access: TenantReader) -> Tenant:
 )
 async def update(
     payload: UpdateTenantRequest,
+    user: CurrentUser,
     access: TenantEditor,
     session: DatabaseSession,
 ) -> Tenant:
     """Update an active tenant's metadata as an owner or admin."""
+    context = await access()
     return await asyncio.to_thread(
-        update_tenant,
+        audited_write,
         session,
-        (await access()).tenant,
-        changes=payload.model_dump(exclude_unset=True),
+        partial(
+            update_tenant,
+            session,
+            context.tenant,
+            changes=payload.model_dump(exclude_unset=True),
+            user_id=user.id,
+        ),
+        action="tenant.update",
+        resource_type="tenant",
+        resource_id=context.tenant_id,
+        tenant_id=context.tenant_id,
+        user_id=user.id,
     )
 
 
@@ -164,11 +178,21 @@ async def update(
     responses=TENANT_ACCESS_RESPONSES,
 )
 async def deactivate(
-    access: TenantLifecycleManager, session: DatabaseSession
+    user: CurrentUser, access: TenantLifecycleManager, session: DatabaseSession
 ) -> Tenant:
     """Deactivate a tenant as an owner."""
+    context = await access()
     return await asyncio.to_thread(
-        set_tenant_active, session, (await access()).tenant, active=False
+        audited_write,
+        session,
+        partial(
+            set_tenant_active, session, context.tenant, active=False, user_id=user.id
+        ),
+        action="tenant.deactivate",
+        resource_type="tenant",
+        resource_id=context.tenant_id,
+        tenant_id=context.tenant_id,
+        user_id=user.id,
     )
 
 
@@ -178,9 +202,19 @@ async def deactivate(
     responses=TENANT_ACCESS_RESPONSES,
 )
 async def reactivate(
-    access: TenantLifecycleManager, session: DatabaseSession
+    user: CurrentUser, access: TenantLifecycleManager, session: DatabaseSession
 ) -> Tenant:
     """Reactivate a tenant as an owner."""
+    context = await access()
     return await asyncio.to_thread(
-        set_tenant_active, session, (await access()).tenant, active=True
+        audited_write,
+        session,
+        partial(
+            set_tenant_active, session, context.tenant, active=True, user_id=user.id
+        ),
+        action="tenant.reactivate",
+        resource_type="tenant",
+        resource_id=context.tenant_id,
+        tenant_id=context.tenant_id,
+        user_id=user.id,
     )

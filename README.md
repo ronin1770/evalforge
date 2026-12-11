@@ -443,6 +443,12 @@ isolation test. [Tenant management guide](tenants-readme.md)
 The [membership management guide](membership-management.md) covers the
 authorization flow and an end-to-end API walkthrough.
 
+## Audit logging
+
+Audit logging records authentication and administrative outcomes. See the
+[audit logging guide](audit-logging.md) for a reproducible API walkthrough and
+SQL checks.
+
 ## Security and Responsible Evaluation
 
 Tenant data isolation, secure API credential handling and evaluation traceability are foundational design requirements. Private prompts, customer responses and evaluation datasets must not be published without authorization.

@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.audit import record_event, record_outcome
 from app.core.exceptions import ApplicationError
 from app.db.models import Membership, Role, Tenant
 from app.tenancy.permissions import MembershipRole
@@ -23,9 +24,26 @@ def create_tenant(
         session.add(tenant)
         session.flush()
         session.add(Membership(user_id=user_id, tenant_id=tenant.id, role_id=owner_id))
+        record_event(
+            session,
+            action="tenant.create",
+            resource_type="tenant",
+            resource_id=tenant.id,
+            tenant_id=tenant.id,
+            user_id=user_id,
+            status="success",
+        )
         session.commit()
     except Exception as exc:
         session.rollback()
+        record_outcome(
+            session,
+            action="tenant.create",
+            resource_type="tenant",
+            user_id=user_id,
+            status="failure",
+            metadata={"reason": "creation_failed"},
+        )
         if isinstance(exc, IntegrityError):
             diagnostic = getattr(exc.orig, "diag", None)
             if getattr(diagnostic, "constraint_name", None) == "uq_tenants_slug":
@@ -43,6 +61,7 @@ def update_tenant(
     tenant: Tenant,
     *,
     changes: dict[str, str | None],
+    user_id: UUID,
 ) -> Tenant:
     if (name := changes.get("name")) is not None:
         tenant.name = name
@@ -50,15 +69,35 @@ def update_tenant(
         tenant.description = changes["description"]
     if session.is_modified(tenant):
         tenant.updated_at = datetime.now(timezone.utc)
+    record_event(
+        session,
+        action="tenant.update",
+        resource_type="tenant",
+        resource_id=tenant.id,
+        tenant_id=tenant.id,
+        user_id=user_id,
+        status="success",
+    )
     session.commit()
     return tenant
 
 
-def set_tenant_active(session: Session, tenant: Tenant, *, active: bool) -> Tenant:
+def set_tenant_active(
+    session: Session, tenant: Tenant, *, active: bool, user_id: UUID
+) -> Tenant:
     if tenant.is_active != active:
         now = datetime.now(timezone.utc)
         tenant.is_active = active
         tenant.deactivated_at = None if active else now
         tenant.updated_at = now
+    record_event(
+        session,
+        action="tenant.reactivate" if active else "tenant.deactivate",
+        resource_type="tenant",
+        resource_id=tenant.id,
+        tenant_id=tenant.id,
+        user_id=user_id,
+        status="success",
+    )
     session.commit()
     return tenant

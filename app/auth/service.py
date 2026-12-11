@@ -10,6 +10,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.audit import record_event, record_outcome
 from app.core.config import Settings
 from app.core.security import (
     create_access_token,
@@ -57,9 +58,25 @@ def register_user(session: Session, *, email: str, password: str) -> User:
     )
     session.add(user)
     try:
+        session.flush()
+        record_event(
+            session,
+            action="user.create",
+            resource_type="user",
+            status="success",
+            user_id=user.id,
+            resource_id=user.id,
+        )
         session.commit()
     except IntegrityError:
         session.rollback()
+        record_outcome(
+            session,
+            action="user.create",
+            resource_type="user",
+            status="failure",
+            metadata={"reason": "email_conflict"},
+        )
         raise EmailAlreadyRegistered from None
     session.refresh(user)
     return user
@@ -90,6 +107,14 @@ def login(
         max_concurrency=settings.max_argon2_concurrency,
     )
     if not password_valid or user is None or not user.is_active:
+        session.rollback()
+        record_outcome(
+            session,
+            action="auth.login",
+            resource_type="user",
+            status="failure",
+            metadata={"reason": "invalid_credentials"},
+        )
         raise InvalidCredentials
 
     raw_refresh = generate_refresh_token()
@@ -102,7 +127,28 @@ def login(
             expires_at=now + timedelta(days=settings.refresh_session_days),
         )
     )
-    session.commit()
+    record_event(
+        session,
+        action="auth.login",
+        resource_type="user",
+        resource_id=user.id,
+        user_id=user.id,
+        status="success",
+    )
+    try:
+        session.commit()
+    except Exception:
+        session.rollback()
+        record_outcome(
+            session,
+            action="auth.login",
+            resource_type="user",
+            status="failure",
+            user_id=user.id,
+            resource_id=user.id,
+            metadata={"reason": "operation_failed"},
+        )
+        raise
     return _token_pair(user.id, raw_refresh, settings)
 
 
@@ -124,9 +170,7 @@ def rotate_refresh_token(
     """Consume one refresh token and atomically persist its sole successor."""
     digest = digest_refresh_token(raw_token)
     token = session.scalar(
-        select(RefreshToken)
-        .where(RefreshToken.token_hash == digest)
-        .with_for_update()
+        select(RefreshToken).where(RefreshToken.token_hash == digest).with_for_update()
     )
     if token is None:
         session.rollback()

@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import Select, or_, select
 from sqlalchemy.orm import Session
 
+from app.audit import record_outcome
 from app.core.exceptions import ApplicationError
 from app.db.models import Membership, Role, Tenant
 from app.tenancy.permissions import ROLE_PERMISSIONS, Permission, has_permission
@@ -79,11 +80,31 @@ def require_tenant(
             ):
                 if has_permission(role, permission):
                     return TenantContext(tenant, role)
+                session.rollback()
+                record_outcome(
+                    session,
+                    action="access." + permission.value,
+                    resource_type="tenant",
+                    resource_id=tenant_id,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    status="denied",
+                    metadata={"reason": "insufficient_permission"},
+                )
                 raise ApplicationError(
                     "Insufficient tenant permissions.",
                     code="tenant_forbidden",
                     status_code=403,
                 )
+        session.rollback()
+        record_outcome(
+            session,
+            action="access." + permission.value,
+            resource_type="tenant",
+            user_id=user_id,
+            status="denied",
+            metadata={"reason": "tenant_inaccessible"},
+        )
         raise ApplicationError(
             "Tenant not found.", code="tenant_not_found", status_code=404
         )

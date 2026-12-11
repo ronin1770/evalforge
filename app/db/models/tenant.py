@@ -12,7 +12,6 @@ from app.db.base import Base
 from app.db.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
-    from app.db.models.audit_log import AuditLog
     from app.db.models.membership import Membership
 
 
@@ -45,9 +44,5 @@ class Tenant(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     memberships: Mapped[list[Membership]] = relationship(
         back_populates="tenant",
         cascade="all, delete-orphan",
-        passive_deletes=True,
-    )
-    audit_logs: Mapped[list[AuditLog]] = relationship(
-        back_populates="tenant",
         passive_deletes=True,
     )

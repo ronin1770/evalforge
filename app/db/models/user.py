@@ -11,7 +11,6 @@ from app.db.base import Base
 from app.db.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
-    from app.db.models.audit_log import AuditLog
     from app.db.models.membership import Membership
     from app.db.models.refresh_token import RefreshToken
 
@@ -40,9 +39,5 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     refresh_tokens: Mapped[list[RefreshToken]] = relationship(
         back_populates="user",
         cascade="all, delete-orphan",
-        passive_deletes=True,
-    )
-    audit_logs: Mapped[list[AuditLog]] = relationship(
-        back_populates="user",
         passive_deletes=True,
     )

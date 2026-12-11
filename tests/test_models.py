@@ -47,10 +47,8 @@ def test_relationship_foreign_keys_have_expected_delete_behavior() -> None:
         "tenant_id": "CASCADE",
         "role_id": "RESTRICT",
     }
-    assert audit_foreign_keys == {
-        "tenant_id": "SET NULL",
-        "user_id": "SET NULL",
-    }
+    assert audit_foreign_keys == {}
+    assert AuditLog.__table__.c.status.nullable is False
 
 
 def test_sensitive_and_reserved_columns_are_mapped_safely() -> None:

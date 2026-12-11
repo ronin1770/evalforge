@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime
+from functools import partial
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -10,10 +11,12 @@ from pydantic import AliasPath, BaseModel, ConfigDict, Field, model_validator
 
 from app.api.v1.authorization import (
     TENANT_ACCESS_RESPONSES,
+    CurrentUser,
     DatabaseSession,
     TenantAuthorization,
     require_permission,
 )
+from app.audit import audited_write
 from app.db.models import Membership
 from app.tenancy.memberships import add_membership, list_memberships, update_membership
 from app.tenancy.permissions import MembershipRole, Permission
@@ -80,12 +83,22 @@ async def list_members(
 @router.post("", response_model=MembershipResponse, status_code=201)
 async def add_member(
     payload: AddMembershipRequest,
+    user: CurrentUser,
     access: MembershipEditor,
     session: DatabaseSession,
 ) -> Membership:
     """Add a member as an owner or admin. Only owners can grant ownership."""
+    context = await access()
     return await asyncio.to_thread(
-        add_membership, session, await access(), payload.user_id, payload.role
+        audited_write,
+        session,
+        partial(
+            add_membership, session, context, payload.user_id, payload.role, user.id
+        ),
+        action="membership.add",
+        resource_type="membership",
+        tenant_id=context.tenant_id,
+        user_id=user.id,
     )
 
 
@@ -93,15 +106,27 @@ async def add_member(
 async def update_member(
     membership_id: UUID,
     payload: UpdateMembershipRequest,
+    user: CurrentUser,
     access: MembershipEditor,
     session: DatabaseSession,
 ) -> Membership:
     """Update member roles or status. Only owners can modify owner memberships."""
+    context = await access()
     return await asyncio.to_thread(
-        update_membership,
+        audited_write,
         session,
-        await access(),
-        membership_id,
-        role=payload.role,
-        status=payload.status,
+        partial(
+            update_membership,
+            session,
+            context,
+            membership_id,
+            role=payload.role,
+            status=payload.status,
+            actor_id=user.id,
+        ),
+        action="membership.update",
+        resource_type="membership",
+        resource_id=membership_id,
+        tenant_id=context.tenant_id,
+        user_id=user.id,
     )

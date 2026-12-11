@@ -1,0 +1,117 @@
+"""Append-only audit writes with deliberately limited event metadata."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db.models.audit_log import AuditLog
+
+_ALLOWED_METADATA = frozenset(
+    {"reason", "old_role", "new_role", "old_status", "new_status"}
+)
+_STATUSES = frozenset({"success", "failure", "denied"})
+_REASONS = frozenset(
+    {
+        "invalid_credentials",
+        "email_conflict",
+        "creation_failed",
+        "insufficient_permission",
+        "tenant_inaccessible",
+        "operation_denied",
+        "operation_failed",
+    }
+)
+_ROLES = frozenset({"owner", "admin", "evaluator", "viewer"})
+_MEMBERSHIP_STATUSES = frozenset({"invited", "active", "suspended"})
+
+
+def record_event(
+    session: Session,
+    *,
+    action: str,
+    resource_type: str,
+    status: str,
+    tenant_id: UUID | None = None,
+    user_id: UUID | None = None,
+    resource_id: UUID | None = None,
+    metadata: Mapping[str, Any] | None = None,
+) -> AuditLog:
+    """Stage an event in the caller's transaction; only the caller commits it."""
+    if status not in _STATUSES:
+        raise ValueError("Invalid audit status")
+    extra = dict(metadata or {})
+    allowed_values = {
+        "reason": _REASONS,
+        "old_role": _ROLES,
+        "new_role": _ROLES,
+        "old_status": _MEMBERSHIP_STATUSES,
+        "new_status": _MEMBERSHIP_STATUSES,
+    }
+    if extra.keys() - _ALLOWED_METADATA or any(
+        value not in allowed_values[key] for key, value in extra.items()
+    ):
+        raise ValueError("Audit metadata contains an unsupported field or value")
+    event = AuditLog(
+        action=action,
+        resource_type=resource_type,
+        status=status,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        resource_id=resource_id,
+        event_metadata=extra,
+    )
+    session.add(event)
+    return event
+
+
+def record_outcome(session: Session, **event: Any) -> None:
+    """Persist a failed or denied event outside the business transaction."""
+    bind = session.get_bind()
+    with Session(bind) as audit_session:
+        record_event(audit_session, **event)
+        audit_session.commit()
+
+
+def tenant_events(context: object):
+    """Constrain audit reads to a validated tenant context."""
+    from app.tenancy.access import TenantContext, tenant_scoped
+
+    if not isinstance(context, TenantContext):
+        raise TypeError("Validated tenant context required")
+    return tenant_scoped(select(AuditLog), AuditLog, context)
+
+
+def audited_write(
+    session: Session,
+    operation: Callable[[], Any],
+    *,
+    action: str,
+    resource_type: str,
+    tenant_id: UUID | None,
+    user_id: UUID | None,
+    resource_id: UUID | None = None,
+) -> Any:
+    """Run a business write and persist its failed outcome after rollback."""
+    from app.core.exceptions import ApplicationError
+
+    try:
+        return operation()
+    except Exception as exc:
+        session.rollback()
+        denied = isinstance(exc, ApplicationError) and exc.status_code == 403
+        record_outcome(
+            session,
+            action=action,
+            resource_type=resource_type,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            resource_id=resource_id,
+            status="denied" if denied else "failure",
+            metadata={"reason": "operation_denied" if denied else "operation_failed"},
+        )
+        raise

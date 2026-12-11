@@ -5,6 +5,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from app.audit import record_event
 from app.core.exceptions import ApplicationError
 from app.db.models import Membership, Role, User
 from app.tenancy.access import TenantContext, tenant_scoped
@@ -36,7 +37,11 @@ def check_owner_permissions(caller_role: str, *roles: str | None) -> None:
 
 
 def add_membership(
-    session: Session, access: TenantContext, user_id: UUID, role: MembershipRole
+    session: Session,
+    access: TenantContext,
+    user_id: UUID,
+    role: MembershipRole,
+    actor_id: UUID,
 ) -> Membership:
     tenant_id = access.tenant_id
     check_owner_permissions(access.role, role)
@@ -65,6 +70,17 @@ def add_membership(
         tenant_id=tenant_id, user_id=user_id, role=assigned_role, status="active"
     )
     session.add(membership)
+    session.flush()
+    record_event(
+        session,
+        action="membership.add",
+        resource_type="membership",
+        resource_id=membership.id,
+        tenant_id=tenant_id,
+        user_id=actor_id,
+        status="success",
+        metadata={"new_role": role.value},
+    )
     session.commit()
     return membership
 
@@ -76,6 +92,7 @@ def update_membership(
     *,
     role: MembershipRole | None,
     status: str | None,
+    actor_id: UUID,
 ) -> Membership:
     tenant_id = access.tenant_id
     membership = session.scalar(
@@ -130,6 +147,22 @@ def update_membership(
         membership.role = session.scalars(
             select(Role).where(Role.name == new_role)
         ).one()
+    old_status = membership.status
     membership.status = new_status
+    record_event(
+        session,
+        action="membership.update",
+        resource_type="membership",
+        resource_id=membership.id,
+        tenant_id=tenant_id,
+        user_id=actor_id,
+        status="success",
+        metadata={
+            "old_role": current_role,
+            "new_role": new_role,
+            "old_status": old_status,
+            "new_status": new_status,
+        },
+    )
     session.commit()
     return membership
