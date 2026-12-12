@@ -510,3 +510,19 @@ an experiment references the dataset; deletion of an eligible dataset also
 removes its dataset items. Each successful mutation records an audit event.
 Run `alembic upgrade head` before using these endpoints. See the
 [dataset testing guide](dataset-testing.md) for development database checks.
+
+### Dataset items
+
+Manage reusable text inputs at
+`/api/v1/tenants/{tenant_id}/datasets/{dataset_id}/items`. Owners and admins
+can create, update, and delete items; evaluators and viewers can read them.
+`POST` accepts `prompt` (required, nonblank), optional `context` and
+`reference_response`, and an optional JSON object `metadata` (default `{}`).
+The server assigns each item's `id`, `ordinal`, tenant, dataset, and timestamps.
+`GET` lists items in ordinal order with `limit` (1–100), `offset`, and optional
+case-insensitive `prompt` substring search. `GET`, `PATCH`, and `DELETE` on
+`/{item_id}` address one item. `PATCH` accepts only the four input fields;
+`null` clears `context` or `reference_response`. Archived datasets remain
+readable, but item mutations return 409. Deleting an item does not alter
+historical experiment input snapshots. Successful mutations write audit events
+without prompt or response text.

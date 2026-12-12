@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from app.api.v1.auth import router as auth_router
+from app.api.v1.dataset_items import router as dataset_items_router
 from app.api.v1.datasets import router as datasets_router
 from app.api.v1.memberships import router as memberships_router
 from app.api.v1.tenants import router as tenants_router
@@ -12,5 +13,6 @@ router = APIRouter()
 router.include_router(auth_router)
 router.include_router(tenants_router)
 router.include_router(datasets_router)
+router.include_router(dataset_items_router)
 router.include_router(memberships_router)
 router.include_router(users_router)
