@@ -13,7 +13,18 @@ from app.db.models.audit_log import AuditLog
 from app.db.tenant_context import set_identity, set_tenant
 
 _ALLOWED_METADATA = frozenset(
-    {"reason", "old_role", "new_role", "old_status", "new_status"}
+    {
+        "reason",
+        "old_role",
+        "new_role",
+        "old_status",
+        "new_status",
+        "format",
+        "total_records",
+        "imported_records",
+        "invalid_records",
+        "exported_records",
+    }
 )
 _STATUSES = frozenset({"success", "failure", "denied"})
 _REASONS = frozenset(
@@ -54,7 +65,14 @@ def record_event(
         "new_status": _MEMBERSHIP_STATUSES,
     }
     if extra.keys() - _ALLOWED_METADATA or any(
-        value not in allowed_values[key] for key, value in extra.items()
+        (
+            value not in allowed_values[key]
+            if key in allowed_values
+            else value not in {"csv", "json"}
+            if key == "format"
+            else not isinstance(value, int) or isinstance(value, bool) or value < 0
+        )
+        for key, value in extra.items()
     ):
         raise ValueError("Audit metadata contains an unsupported field or value")
     event = AuditLog(

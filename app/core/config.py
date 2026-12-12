@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     access_token_minutes: int = 15
     refresh_session_days: int = 7
     max_request_body_bytes: int = 16 * 1024
+    max_dataset_import_bytes: int = 10 * 1024 * 1024
+    max_dataset_import_overhead_bytes: int = 64 * 1024
+    max_dataset_import_records: int = 10000
     max_argon2_concurrency: int = 4
     registration_rate_limit_per_ip: int = 10
     login_rate_limit_per_ip: int = 20
@@ -77,6 +80,9 @@ class Settings(BaseSettings):
         "access_token_minutes",
         "refresh_session_days",
         "max_request_body_bytes",
+        "max_dataset_import_bytes",
+        "max_dataset_import_overhead_bytes",
+        "max_dataset_import_records",
         "max_argon2_concurrency",
         "registration_rate_limit_per_ip",
         "login_rate_limit_per_ip",

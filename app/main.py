@@ -23,6 +23,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.add_middleware(
         RequestBodyLimitMiddleware,
         max_bytes=app_settings.max_request_body_bytes,
+        import_bytes=app_settings.max_dataset_import_bytes
+        + app_settings.max_dataset_import_overhead_bytes,
+        api_prefix=app_settings.api_v1_prefix,
     )
     application.include_router(create_api_router(app_settings.api_v1_prefix))
     register_exception_handlers(application)

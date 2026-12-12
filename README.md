@@ -526,3 +526,29 @@ case-insensitive `prompt` substring search. `GET`, `PATCH`, and `DELETE` on
 readable, but item mutations return 409. Deleting an item does not alter
 historical experiment input snapshots. Successful mutations write audit events
 without prompt or response text.
+
+### Dataset import and export
+
+`POST /api/v1/tenants/{tenant_id}/datasets/{dataset_id}/import` accepts a
+multipart `file` containing UTF-8 CSV or JSON. Set `?format=csv` or `?format=json`,
+or use a `.csv` or `.json` filename. CSV needs a `prompt` header and may include
+`context` and `reference_response`; JSON is an array of objects with those same
+fields. Prompts must be nonblank strings. Optional values may be strings or null.
+Empty CSV optional cells import as null. Unknown fields, duplicate CSV headers,
+malformed files, and empty imports return 422 with row errors where applicable.
+The response includes `total_records`, `imported_records`, `invalid_records`,
+`errors`, and `errors_truncated` on validation failure. Imports append all rows
+atomically, permit duplicate prompts, and assign empty item metadata. Archived
+datasets reject imports. The default limits are 10 MB per file and 10,000 records;
+`MAX_DATASET_IMPORT_BYTES`, `MAX_DATASET_IMPORT_OVERHEAD_BYTES`, and
+`MAX_DATASET_IMPORT_RECORDS` configure them. Oversized requests return 413.
+
+`GET /api/v1/tenants/{tenant_id}/datasets/{dataset_id}/export?format=csv` (or
+`format=json`) downloads the three portable fields in item ordinal order,
+including for archived or empty datasets. JSON preserves their values exactly.
+CSV is intended for spreadsheets and adds a leading ASCII apostrophe to fields
+that begin with `=`, `+`, `-`, `@`, `＝`, `＋`, `－`, `＠`, TAB, CR, or LF. It also
+adds an apostrophe when any of the eight formula characters follows leading
+Unicode whitespace or control/format characters (`Cc` or `Cf`). CSV import
+retains apostrophes. Spreadsheet behavior varies, so use JSON for lossless
+transfer.
