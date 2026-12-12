@@ -494,3 +494,19 @@ The intended license is MIT. A LICENSE file will be added to formalize the open-
 Initiated by **Farhan Munir** as an open-source AI engineering and reliability research initiative associated with [FAMRO LLC](https://famro-llc.com/).
 
 The project aims to advance practical AI evaluation, transparent LLM benchmarking and dependable production AI systems through open-source engineering and reproducible research.
+
+## Dataset management
+
+Datasets are managed under `/api/v1/tenants/{tenant_id}/datasets`. The tenant ID
+is authorized against the caller's active membership. Owners and admins can
+create, update, archive, restore, and delete datasets; evaluators and viewers
+can read them. Create with `POST` and `{"name":"Benchmark","description":"Optional"}`.
+`GET` supports `limit` (1–100), `offset`, `name` (case-insensitive substring),
+and `status` (`active` or `archived`). Use `GET`, `PATCH`, or `DELETE` on
+`/{dataset_id}`, and `POST` on `/{dataset_id}/archive` or `/{dataset_id}/restore`.
+PATCH accepts `name` and `description`. Archived datasets remain readable but
+cannot be edited. Names remain reserved while archived. Delete returns 409 if
+an experiment references the dataset; deletion of an eligible dataset also
+removes its dataset items. Each successful mutation records an audit event.
+Run `alembic upgrade head` before using these endpoints. See the
+[dataset testing guide](dataset-testing.md) for development database checks.

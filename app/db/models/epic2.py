@@ -45,9 +45,17 @@ class Dataset(UUIDPrimaryKeyMixin, TimestampMixin, TenantOwned, Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "id", name="uq_datasets_tenant_id"),
         UniqueConstraint("tenant_id", "name", name="uq_datasets_tenant_name"),
+        CheckConstraint("status IN ('active', 'archived')", name="valid_status"),
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="active"
+    )
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey(f"{S}.users.id", ondelete="SET NULL")
+    )
 
 
 class DatasetItem(UUIDPrimaryKeyMixin, TimestampMixin, TenantOwned, Base):
