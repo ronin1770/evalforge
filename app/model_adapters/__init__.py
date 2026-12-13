@@ -1,5 +1,6 @@
 """Public model adapter API."""
 
+from app.model_adapters.anthropic_adapter import AnthropicAdapter, register_anthropic
 from app.model_adapters.configuration import resolve_provider_configuration
 from app.model_adapters.contracts import (
     AdapterRuntimeConfig,
@@ -22,6 +23,8 @@ from app.model_adapters.registry import (
 )
 
 __all__ = [
+    "AnthropicAdapter",
+    "register_anthropic",
     "AdapterError",
     "AdapterErrorCode",
     "AdapterRegistry",

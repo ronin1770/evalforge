@@ -656,3 +656,29 @@ Run mocked tests with `.venv/bin/pytest -q tests/test_openai_adapter.py` or the
 full suite with `.venv/bin/pytest -q`. These tests need no OpenAI credentials and
 make no paid requests. Any optional live smoke test must be explicitly enabled
 with a dedicated test key and may incur charges; no live test is included here.
+
+### Anthropic provider adapter (P2-07)
+
+Install the pinned `anthropic==2.18.0` dependency from `requirements.txt`.
+Store an Anthropic API key in a tenant-owned `ProviderConfiguration` encrypted
+credential field. Resolve it with `resolve_provider_configuration(...)`, then
+call `register_anthropic(registry)` and resolve the adapter using that authorized
+runtime configuration. Missing credentials never fall back to an environment key.
+
+`execute_generation(adapter, request)` calls the non-streaming Messages API;
+`execute_token_count(adapter, request)` separately calls the native token-counting
+API. Both use the same model, user content and optional system prompt. Dataset
+context stays in user content. Anthropic requests require a positive
+`max_output_tokens`. The pinned SDK does not expose temperature or top-p on this
+Messages method, so a supplied temperature is rejected. The common request has
+no top-p field. Runtime provider settings are also rejected. Streaming, tools,
+multimodal inputs, and active prompt caching are unsupported.
+
+The adapter combines text blocks in order and preserves the provider model,
+response ID, stop reason and reported usage. Cached input is included once in
+total input usage. The common executor owns latency, deadline and cancellation.
+SDK retries are disabled and clients are closed after each call. Provider errors
+are normalized to safe adapter errors.
+
+Run mocked tests with `.venv/bin/pytest -q tests/test_anthropic_adapter.py` or
+run the full suite with `.venv/bin/pytest -q`. Neither needs a live Anthropic key.
