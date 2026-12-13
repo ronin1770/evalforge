@@ -1,17 +1,23 @@
 """Provider adapter factory registry. Authorization belongs to the caller."""
 
 from collections.abc import Callable
-from typing import Protocol
+from typing import Any, Protocol
 
 from app.model_adapters.contracts import (
     AdapterRuntimeConfig,
     ModelRequest,
     ModelResponse,
+    TokenEstimate,
+    TokenUsage,
 )
 
 
 class ModelAdapter(Protocol):
     provider: str
+
+    async def count_tokens(self, request: ModelRequest) -> TokenEstimate: ...
+
+    def extract_token_usage(self, provider_response: Any) -> TokenUsage: ...
 
     async def generate(self, request: ModelRequest) -> ModelResponse: ...
 

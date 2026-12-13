@@ -6,11 +6,12 @@ from app.model_adapters.contracts import (
     LogicalMessage,
     ModelRequest,
     ModelResponse,
+    TokenEstimate,
     TokenUsage,
     build_messages,
 )
 from app.model_adapters.errors import AdapterError, AdapterErrorCode
-from app.model_adapters.execution import execute_generation
+from app.model_adapters.execution import execute_generation, execute_token_count
 from app.model_adapters.mock import MockAdapter
 from app.model_adapters.registry import (
     AdapterRegistry,
@@ -30,7 +31,9 @@ __all__ = [
     "ModelAdapter",
     "ModelRequest",
     "ModelResponse",
+    "TokenEstimate",
     "TokenUsage",
     "build_messages",
     "execute_generation",
+    "execute_token_count",
 ]
