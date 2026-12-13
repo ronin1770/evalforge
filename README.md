@@ -596,6 +596,25 @@ To add a provider, implement an adapter with a stable `provider` identifier and
 to the provider API without changing content or order, reject unsupported
 requested settings, and normalize usage, finish reasons, and errors. Return the
 response without latency; only `execute_generation` supplies `latency_ms`.
+Implement `async count_tokens(request) -> TokenEstimate` for independent input
+counting and `extract_token_usage(provider_response) -> TokenUsage` for generation
+metadata. Call `execute_token_count(adapter, request)` only when a count is needed;
+it applies the same deadline and safe error mapping as generation. Unsupported
+counting returns `TokenEstimate(input_tokens=None, method="unavailable")`.
+Counting and generation must use the same model and provider-bound messages.
+The mock counts whitespace-separated message and response terms deterministically.
+Its usage source is `simulated`; real adapters should mark provider metadata
+`provider_reported`, explicit post-execution calculations `estimated`, and missing
+metadata `unavailable`. Unknown counts remain `None`. Providers may derive total
+only when their usage semantics support adding input and output. Cached input,
+cache creation, and reasoning counts are breakdowns within those totals and must
+not be added a second time. Generation never invokes counting automatically.
 Keep provider SDK imports in provider adapter modules and register a factory
 that returns a fresh adapter for the authorized tenant configuration. The
 adapter must not persist experiments or own tenant authorization.
+
+The existing `model_responses` table stores only input, output, and total token
+counts. A subsequent persistence issue should add usage source and cached input,
+cache creation, and reasoning breakdown fields, with nullable counts and a
+mapping from the single `ModelResponse.usage` object. No schema change is part of
+P2-05-01.

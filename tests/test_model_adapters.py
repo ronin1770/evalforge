@@ -18,9 +18,11 @@ from app.model_adapters import (
     MockAdapter,
     ModelRequest,
     ModelResponse,
+    TokenEstimate,
     TokenUsage,
     build_messages,
     execute_generation,
+    execute_token_count,
 )
 
 
@@ -66,16 +68,24 @@ def test_request_validation_and_exact_messages() -> None:
 
 
 def test_usage_and_response_validation() -> None:
-    assert TokenUsage(input_tokens=0, output_tokens=3).total_tokens == 3
+    assert TokenUsage(input_tokens=0, output_tokens=3).total_tokens is None
     assert TokenUsage(input_tokens=2, total_tokens=10).total_tokens == 10
     assert TokenUsage().model_dump() == {
         "input_tokens": None,
         "output_tokens": None,
         "total_tokens": None,
+        "cached_input_tokens": None,
+        "cache_creation_tokens": None,
+        "reasoning_tokens": None,
+        "source": "unavailable",
     }
     for value in (-1, True, 1.5):
         with pytest.raises(ValidationError):
             TokenUsage(input_tokens=value)
+        with pytest.raises(ValidationError):
+            TokenEstimate(input_tokens=value, method="mock")
+    assert TokenUsage(input_tokens=5, output_tokens=2, total_tokens=7,
+                      cached_input_tokens=3, reasoning_tokens=1).total_tokens == 7
     with pytest.raises(ValidationError):
         ModelResponse(provider="mock", model="m", response_text="", latency_ms=-1)
     assert (
@@ -103,7 +113,8 @@ def test_registry_normalization_fresh_instances_and_identity() -> None:
 def test_mock_success_usage_and_finish_reason() -> None:
     response = run(MockAdapter(response_text=""))
     assert response.response_text == ""
-    assert response.usage.total_tokens == 4
+    assert response.usage.total_tokens == 1
+    assert response.usage.source == "simulated"
     assert response.finish_reason == FinishReason.COMPLETED
     assert response.latency_ms is not None and response.latency_ms >= 0
     assert run(MockAdapter(usage=TokenUsage())).usage.total_tokens is None
@@ -113,6 +124,41 @@ def test_mock_success_usage_and_finish_reason() -> None:
         run(MockAdapter(finish_reason=FinishReason.LENGTH_LIMIT)).finish_reason
         == FinishReason.LENGTH_LIMIT
     )
+
+
+def test_independent_mock_count_uses_generation_messages() -> None:
+    request = ModelRequest(
+        model="m", prompt="two words", context="extra context", system_prompt="be brief"
+    )
+    adapter = MockAdapter(response_text="one reply")
+    estimate = asyncio.run(execute_token_count(adapter, request))
+    response = run(adapter, request)
+    assert estimate.method == "mock"
+    assert estimate.input_tokens == response.usage.input_tokens == 8
+    assert response.usage.output_tokens == 2
+    assert response.usage.total_tokens == 10
+
+
+def test_count_timeout_and_safe_errors() -> None:
+    class Slow(MockAdapter):
+        async def count_tokens(self, request: ModelRequest) -> TokenEstimate:
+            await asyncio.sleep(1)
+            return TokenEstimate(input_tokens=1, method="mock")
+
+    request = ModelRequest(model="m", prompt="p", timeout_seconds=0.001)
+    with pytest.raises(AdapterError) as raised:
+        asyncio.run(execute_token_count(Slow(), request))
+    assert raised.value.code == AdapterErrorCode.TIMEOUT
+
+    class Failing(MockAdapter):
+        async def count_tokens(self, request: ModelRequest) -> TokenEstimate:
+            raise RuntimeError("credential secret")
+
+    with pytest.raises(AdapterError) as raised:
+        asyncio.run(execute_token_count(Failing(), request))
+    assert raised.value.code == AdapterErrorCode.UNKNOWN_ERROR
+    assert "secret" not in str(raised.value)
+    assert run(Failing(), request).response_text == "Mock response"
 
 
 @pytest.mark.parametrize("code", list(AdapterErrorCode))

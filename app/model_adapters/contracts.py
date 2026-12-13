@@ -2,7 +2,7 @@
 
 import math
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -10,7 +10,6 @@ from pydantic import (
     Field,
     SecretStr,
     field_validator,
-    model_validator,
 )
 
 
@@ -98,27 +97,47 @@ class FinishReason(str, Enum):
     UNKNOWN = "unknown"
 
 
+class TokenEstimate(AdapterModel):
+    input_tokens: int | None = None
+    method: str
+
+    @field_validator("input_tokens", mode="before")
+    @classmethod
+    def validate_count(cls, value: Any) -> Any:
+        return validate_token_count(value)
+
+    @field_validator("method")
+    @classmethod
+    def validate_method(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("method must not be blank")
+        return value
+
+
+def validate_token_count(value: Any) -> Any:
+    if value is not None and (type(value) is not int or value < 0):
+        raise ValueError("token count must be a non-negative integer")
+    return value
+
+
 class TokenUsage(AdapterModel):
     input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
+    cached_input_tokens: int | None = None
+    cache_creation_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    source: Literal["provider_reported", "estimated", "simulated", "unavailable"] = (
+        "unavailable"
+    )
 
-    @field_validator("input_tokens", "output_tokens", "total_tokens", mode="before")
+    @field_validator(
+        "input_tokens", "output_tokens", "total_tokens", "cached_input_tokens",
+        "cache_creation_tokens", "reasoning_tokens", mode="before"
+    )
     @classmethod
     def validate_count(cls, value: Any) -> Any:
-        if value is not None and (type(value) is not int or value < 0):
-            raise ValueError("token count must be a non-negative integer")
-        return value
-
-    @model_validator(mode="after")
-    def derive_total(self) -> "TokenUsage":
-        if (
-            self.total_tokens is None
-            and self.input_tokens is not None
-            and self.output_tokens is not None
-        ):
-            self.total_tokens = self.input_tokens + self.output_tokens
-        return self
+        return validate_token_count(value)
 
 
 class ModelResponse(AdapterModel):
