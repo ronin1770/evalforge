@@ -618,3 +618,41 @@ counts. A subsequent persistence issue should add usage source and cached input,
 cache creation, and reasoning breakdown fields, with nullable counts and a
 mapping from the single `ModelResponse.usage` object. No schema change is part of
 P2-05-01.
+
+### OpenAI provider adapter (P2-06)
+
+Install the pinned `openai==3.66.0` dependency from `requirements.txt`. Store an
+OpenAI API key in a tenant-owned `ProviderConfiguration` using its encrypted
+credential field. At the call boundary, use
+`resolve_provider_configuration(session, user_id=..., tenant_id=...,
+configuration_id=..., settings=...)`; it verifies active tenant membership and
+the `PERFORM_EVALUATIONS` permission, fetches only that tenant's configuration,
+decrypts the key, and returns `AdapterRuntimeConfig`. The resolver is independent
+of provider SDKs. It has no global key fallback. Callers should use a request
+scoped session with the usual user identity context.
+
+Register the adapter with `register_openai(registry)` and resolve it using that
+authorized runtime configuration. Invoke `execute_generation(adapter, request)`
+for a stateless, non-streaming Responses API call, or
+`execute_token_count(adapter, request)` for an independent native input token
+count. Generation never calls the counting endpoint. Both operations use the
+same model and provider-bound messages. The request model supports `temperature`
+and `max_output_tokens`; unset values are omitted. Runtime provider settings are
+currently unsupported and explicitly rejected. The adapter uses the official
+OpenAI endpoint, sends `store=False`, disables SDK retries, and closes its async
+client after each call. `store=False` does not guarantee zero provider retention.
+
+Generation returns actual provider usage with source `provider_reported`, or
+`unavailable` when usage is absent. Cached input and reasoning counts remain
+breakdowns within total usage. The native count returns a `TokenEstimate` with
+method `openai_native`; it is never substituted for actual usage. Completed text
+maps to `completed`. A refusal maps to `content_filtered` and its refusal text
+is preserved as an evaluation result. Incomplete output maps to `length_limit`
+for `max_output_tokens`, `content_filtered` for `content_filter`, and `other` for
+other reasons; available partial text, usage, and response ID are retained.
+Provider execution failures become safe adapter errors.
+
+Run mocked tests with `.venv/bin/pytest -q tests/test_openai_adapter.py` or the
+full suite with `.venv/bin/pytest -q`. These tests need no OpenAI credentials and
+make no paid requests. Any optional live smoke test must be explicitly enabled
+with a dedicated test key and may incur charges; no live test is included here.
