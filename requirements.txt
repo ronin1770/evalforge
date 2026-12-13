@@ -12,7 +12,7 @@ pwdlib[argon2]
 PyJWT
 cryptography
 
-openai
+openai==3.66.0
 anthropic
 
 pytest
