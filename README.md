@@ -552,3 +552,50 @@ adds an apostrophe when any of the eight formula characters follows leading
 Unicode whitespace or control/format characters (`Cc` or `Cf`). CSV import
 retains apostrophes. Spreadsheet behavior varies, so use JSON for lossless
 transfer.
+
+## Model adapter interface
+
+`app.model_adapters` provides asynchronous, provider-independent contracts for
+single-turn text generation. The common request includes a model identifier,
+nonblank prompt, optional context and system instruction, generation settings,
+and an optional deadline. Context is placed in one user message as
+`Context:\n{context}\n\nPrompt:\n{prompt}`; a system instruction precedes it.
+Dataset reference responses are evaluation data and are never included in the
+model request automatically.
+
+Callers must authorize tenant access to provider configurations and credentials
+before creating an `AdapterRuntimeConfig`. Register a factory under the existing
+`ModelProvider.name` (case and surrounding whitespace are normalized), resolve a
+fresh adapter for each authorized configuration, then call `execute_generation`.
+The executor applies the complete generation deadline and measures latency with
+`time.perf_counter()` through provider response normalization. Its default
+deadline is 60 seconds; `MODEL_ADAPTER_TIMEOUT_SECONDS` changes that setting.
+External cancellation propagates. Provider timeouts and failures become safe,
+typed `AdapterError` values; the interface does not retry automatically.
+
+The deterministic mock needs no credentials or network access. Register it only
+in tests or an explicit local development setup:
+
+```python
+import asyncio
+
+from app.model_adapters import (
+    AdapterRegistry, AdapterRuntimeConfig, MockAdapter, ModelRequest,
+    execute_generation,
+)
+
+registry = AdapterRegistry()
+registry.register("mock", lambda config: MockAdapter(response_text="Example"))
+adapter = registry.resolve(AdapterRuntimeConfig(provider="mock"))
+response = asyncio.run(execute_generation(adapter, ModelRequest(model="demo", prompt="Hello")))
+print(response.response_text, response.latency_ms)
+```
+
+To add a provider, implement an adapter with a stable `provider` identifier and
+`async generate(request) -> ModelResponse`, translate `build_messages(request)`
+to the provider API without changing content or order, reject unsupported
+requested settings, and normalize usage, finish reasons, and errors. Return the
+response without latency; only `execute_generation` supplies `latency_ms`.
+Keep provider SDK imports in provider adapter modules and register a factory
+that returns a fresh adapter for the authorized tenant configuration. The
+adapter must not persist experiments or own tenant authorization.

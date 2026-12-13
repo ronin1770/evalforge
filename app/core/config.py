@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     max_dataset_import_overhead_bytes: int = 64 * 1024
     max_dataset_import_records: int = 10000
     max_argon2_concurrency: int = 4
+    model_adapter_timeout_seconds: float = 60.0
     registration_rate_limit_per_ip: int = 10
     login_rate_limit_per_ip: int = 20
     login_rate_limit_per_email_ip: int = 5
@@ -95,6 +96,21 @@ class Settings(BaseSettings):
         """Reject unsafe disabled or negative security limits."""
         if value <= 0:
             raise ValueError("security limits and lifetimes must be positive")
+        return value
+
+    @field_validator("model_adapter_timeout_seconds", mode="before")
+    @classmethod
+    def validate_adapter_timeout(cls, value: object) -> object:
+        import math
+
+        if isinstance(value, bool):
+            raise ValueError("model adapter timeout must be finite and positive")
+        try:
+            number = float(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError) as exc:
+            raise ValueError("model adapter timeout must be numeric") from exc
+        if not math.isfinite(number) or number <= 0:
+            raise ValueError("model adapter timeout must be finite and positive")
         return value
 
     @property
