@@ -14,6 +14,7 @@ from app.model_adapters.contracts import (
 )
 from app.model_adapters.errors import AdapterError, AdapterErrorCode
 from app.model_adapters.execution import execute_generation, execute_token_count
+from app.model_adapters.google_adapter import GoogleAdapter, register_google
 from app.model_adapters.mock import MockAdapter
 from app.model_adapters.openai_adapter import OpenAIAdapter, register_openai
 from app.model_adapters.registry import (
@@ -31,6 +32,8 @@ __all__ = [
     "AdapterRegistryError",
     "AdapterRuntimeConfig",
     "FinishReason",
+    "GoogleAdapter",
+    "register_google",
     "LogicalMessage",
     "MockAdapter",
     "OpenAIAdapter",

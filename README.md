@@ -682,3 +682,29 @@ are normalized to safe adapter errors.
 
 Run mocked tests with `.venv/bin/pytest -q tests/test_anthropic_adapter.py` or
 run the full suite with `.venv/bin/pytest -q`. Neither needs a live Anthropic key.
+
+### Google Gemini provider adapter (P2-08)
+
+Install the pinned `google-genai==2.33.0` dependency from `requirements.txt`.
+Store a Gemini Developer API key in a tenant-owned `ProviderConfiguration` using
+its encrypted credential field. Resolve it with
+`resolve_provider_configuration(...)`, call `register_google(registry)`, and
+resolve the adapter using the authorized runtime configuration. The key is
+passed explicitly to the SDK. Missing keys cannot fall back to environment or
+Vertex AI credentials.
+
+`execute_generation(adapter, request)` uses async Gemini text generation;
+`execute_token_count(adapter, request)` independently uses native input token
+counting. Both use the same composed user content and system instruction.
+Optional `temperature` and `max_output_tokens` values are sent only when set.
+Runtime provider settings are unsupported and rejected. Streaming, tools,
+multimodal input, Vertex AI, and provider-specific thinking settings are outside
+this adapter's scope.
+
+Generation preserves the provider's reported total tokens and records cached
+input and reasoning tokens as breakdowns. It excludes thinking parts from
+response text. Safety blocks map to `content_filtered`; maximum-token output
+retains available partial text. The common executor owns deadline, cancellation,
+and latency. SDK retries are disabled and async clients close after each call.
+Run `.venv/bin/pytest -q tests/test_google_adapter.py` for mocked, network-free
+coverage or `.venv/bin/pytest -q` for the full suite.
