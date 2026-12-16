@@ -170,3 +170,7 @@ class AdapterRuntimeConfig(AdapterModel):
     provider: str
     credentials: SecretStr | None = None
     settings: dict[str, Any] = Field(default_factory=dict)
+    model: str | None = None
+    temperature: float | None = None
+    max_output_tokens: int | None = None
+    timeout_seconds: float | None = None

@@ -47,6 +47,9 @@ class AdapterRegistry:
             raise AdapterRegistryError("Adapter factory must be callable.")
         self._factories[key] = factory
 
+    def is_registered(self, provider: str) -> bool:
+        return normalize_provider(provider) in self._factories
+
     def resolve(self, configuration: AdapterRuntimeConfig) -> ModelAdapter:
         key = normalize_provider(configuration.provider)
         try:
@@ -59,3 +62,16 @@ class AdapterRegistry:
                 "Factory returned an adapter for another provider."
             )
         return adapter
+
+
+def supported_registry() -> AdapterRegistry:
+    """Build the registry for the providers supported by this application."""
+    from app.model_adapters.anthropic_adapter import register_anthropic
+    from app.model_adapters.google_adapter import register_google
+    from app.model_adapters.openai_adapter import register_openai
+
+    registry = AdapterRegistry()
+    register_openai(registry)
+    register_anthropic(registry)
+    register_google(registry)
+    return registry

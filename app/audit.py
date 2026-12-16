@@ -24,6 +24,7 @@ _ALLOWED_METADATA = frozenset(
         "imported_records",
         "invalid_records",
         "exported_records",
+        "changed_fields",
     }
 )
 _STATUSES = frozenset({"success", "failure", "denied"})
@@ -40,6 +41,17 @@ _REASONS = frozenset(
 )
 _ROLES = frozenset({"owner", "admin", "evaluator", "viewer"})
 _MEMBERSHIP_STATUSES = frozenset({"invited", "active", "suspended"})
+_PROVIDER_FIELDS = frozenset(
+    {
+        "name",
+        "model",
+        "temperature",
+        "max_output_tokens",
+        "timeout_seconds",
+        "is_active",
+        "api_key",
+    }
+)
 
 
 def record_event(
@@ -70,6 +82,10 @@ def record_event(
             if key in allowed_values
             else value not in {"csv", "json"}
             if key == "format"
+            else not isinstance(value, list)
+            or not value
+            or any(field not in _PROVIDER_FIELDS for field in value)
+            if key == "changed_fields"
             else not isinstance(value, int) or isinstance(value, bool) or value < 0
         )
         for key, value in extra.items()

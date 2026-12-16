@@ -7,6 +7,7 @@ from app.api.v1.dataset_items import router as dataset_items_router
 from app.api.v1.dataset_transfer import router as dataset_transfer_router
 from app.api.v1.datasets import router as datasets_router
 from app.api.v1.memberships import router as memberships_router
+from app.api.v1.provider_configurations import router as provider_configurations_router
 from app.api.v1.tenants import router as tenants_router
 from app.api.v1.users import router as users_router
 
@@ -16,5 +17,6 @@ router.include_router(tenants_router)
 router.include_router(datasets_router)
 router.include_router(dataset_items_router)
 router.include_router(dataset_transfer_router)
+router.include_router(provider_configurations_router)
 router.include_router(memberships_router)
 router.include_router(users_router)

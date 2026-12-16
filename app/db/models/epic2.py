@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -110,9 +111,31 @@ class ProviderConfiguration(UUIDPrimaryKeyMixin, TimestampMixin, TenantOwned, Ba
         CheckConstraint(
             "octet_length(encrypted_credentials) > 0", name="credentials_present"
         ),
+        CheckConstraint(
+            "model IS NULL OR length(btrim(model)) > 0", name="model_nonblank"
+        ),
+        CheckConstraint(
+            "max_output_tokens IS NULL OR max_output_tokens > 0",
+            name="max_output_tokens_positive",
+        ),
+        CheckConstraint(
+            "temperature IS NULL OR (temperature >= 0 AND temperature <= 2)",
+            name="temperature_valid",
+        ),
+        CheckConstraint(
+            "timeout_seconds IS NULL OR "
+            "(timeout_seconds > 0 AND timeout_seconds < 'Infinity'::double precision)",
+            name="timeout_seconds_positive",
+        ),
     )
     provider_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Nullable only to preserve configurations created before P2-09.
+    model: Mapped[str | None] = mapped_column(String(255))
+    temperature: Mapped[float | None] = mapped_column(Float)
+    max_output_tokens: Mapped[int | None] = mapped_column(Integer)
+    timeout_seconds: Mapped[float | None] = mapped_column(Float)
+    is_active: Mapped[bool] = mapped_column(nullable=False, server_default=text("true"))
     encrypted_credentials: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     key_version: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="1"

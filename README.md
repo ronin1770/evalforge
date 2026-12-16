@@ -708,3 +708,42 @@ retains available partial text. The common executor owns deadline, cancellation,
 and latency. SDK retries are disabled and async clients close after each call.
 Run `.venv/bin/pytest -q tests/test_google_adapter.py` for mocked, network-free
 coverage or `.venv/bin/pytest -q` for the full suite.
+
+### Provider configurations (P2-09)
+
+Tenant owners and admins manage reusable provider credentials and generation
+defaults at `/api/v1/tenants/{tenant_id}/provider-configurations`. The API
+supports POST and GET on the collection, and GET, PATCH and DELETE on an ID.
+Collection GET uses `limit` (1–100, default 50) and `offset` (default 0).
+Use a bearer access token. Evaluators and viewers cannot manage configurations.
+
+Set `PROVIDER_CREDENTIAL_ENCRYPTION_KEY` to a Fernet key before creating or
+replacing credentials. The API encrypts `api_key` at rest and never returns it.
+Keep the key available to the process for later authorized resolution. A
+missing or invalid encryption key makes credential writes and resolution fail.
+
+Example request (the credential shown is a placeholder):
+
+```json
+{
+  "name": "Gemini Testing",
+  "provider": "google",
+  "model": "gemini-3.1-flash-lite",
+  "api_key": "<tenant-supplied-api-key>",
+  "max_output_tokens": 1024,
+  "is_active": true
+}
+```
+
+Responses contain safe metadata, including `has_credentials`, but no key or
+ciphertext. PATCH can change the name, model, optional defaults, key, and active
+state. Omitted fields stay unchanged; `null` clears an optional default. The
+provider cannot change after creation. Anthropic requires `max_output_tokens`
+and does not accept temperature. Configuration CRUD makes no provider call.
+
+Configurations created before P2-09 retain a null model until explicitly
+updated; they cannot resolve for execution until a model is set. Existing
+`experiment_models.model_name` remains the experiment-specific model selection.
+The database rejects deletion of configurations referenced by experiment
+models. Historical experiment reproducibility must use experiment-specific
+selections and snapshots when those workflows are implemented.

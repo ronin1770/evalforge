@@ -339,10 +339,20 @@ def test_tenant_configuration_resolver_isolation(monkeypatch):
     )
     provider = ModelProvider(id=uuid4(), name="openai")
     first = ProviderConfiguration(
-        id=config_a, tenant_id=tenant_a, provider_id=provider.id, name="a", settings={}
+        id=config_a,
+        tenant_id=tenant_a,
+        provider_id=provider.id,
+        name="a",
+        model="m",
+        settings={},
     )
     second = ProviderConfiguration(
-        id=config_b, tenant_id=tenant_b, provider_id=provider.id, name="b", settings={}
+        id=config_b,
+        tenant_id=tenant_b,
+        provider_id=provider.id,
+        name="b",
+        model="m",
+        settings={},
     )
     first.set_credentials("key-a", settings)
     second.set_credentials("key-b", settings)
@@ -378,6 +388,7 @@ def test_tenant_configuration_resolver_isolation(monkeypatch):
     )
     assert resolved.credentials.get_secret_value() == "key-a"
     assert resolved.provider == "openai"
+    assert resolved.model == "m"
     with pytest.raises(ApplicationError) as raised:
         resolve_provider_configuration(
             session,
