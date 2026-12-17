@@ -16,6 +16,7 @@ from app.model_adapters.contracts import (
     build_messages,
 )
 from app.model_adapters.errors import AdapterError, AdapterErrorCode
+from app.model_adapters.retry_hints import provider_retry_after
 
 
 def _value(obj: Any, name: str, default: Any = None) -> Any:
@@ -65,7 +66,7 @@ def _provider_error(exc: Exception) -> AdapterError:
         )
     else:
         code = AdapterErrorCode.UNKNOWN_ERROR
-    return AdapterError(code)
+    return AdapterError(code, retry_after_seconds=provider_retry_after(exc))
 
 
 class OpenAIAdapter:

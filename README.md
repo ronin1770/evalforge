@@ -380,6 +380,29 @@ version-1 runs remain readable and are never dispatched by this worker.
 Executor latency is stored as integer milliseconds using Python's nearest-even
 rounding, clamped to PostgreSQL's 32-bit integer limit.
 
+P2-13 retry behavior uses at most `EXPERIMENT_MAX_ATTEMPTS` reservations per
+combination. `EXPERIMENT_MAX_RETRY_DELAY_SECONDS` defaults to 30. Provider
+`Retry-After` is a minimum wait: if it exceeds that cap or the remaining run
+time, the worker stops retrying and records the safe terminal error while the
+run is open. Backoff releases provider capacity. A response completed by the
+run deadline may commit afterward only while the current lease and running
+run still pass the locked write check. Worker and database clocks should be
+synchronized; the run deadline comes from database `created_at` and provider
+completion is measured on the worker host.
+
+Worker logs use `event=run_reclaimed` when `claim_count > 1`,
+`event=retry_scheduled`, `event=retry_resumed`, `event=retry_stopped`,
+`event=outcome_rejected`, and `event=combination_finished`. Fields contain
+tenant, run, item, model, attempt, safe error code, delay and duration in
+milliseconds where relevant. `outcome_rejected` covers lease loss or run
+closure without claiming which occurred. These logs are best effort across
+crashes; persisted claim and attempt counts are authoritative. Provider
+latency is separate from combination duration, which includes retries and
+waiting. Logs contain no prompt, response text, or credential fields.
+Run the disposable PostgreSQL reliability test with
+`TENANT_TEST_ADMIN_DATABASE_URL` and `TENANT_TEST_WORKER_DATABASE_URL` set to
+the migrated database's administrator and `evalforge_worker` login URLs.
+
 Verify that the API login can connect but cannot create persistent tables:
 
 ```bash

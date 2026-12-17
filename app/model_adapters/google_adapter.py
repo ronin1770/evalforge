@@ -17,6 +17,7 @@ from app.model_adapters.contracts import (
     build_messages,
 )
 from app.model_adapters.errors import AdapterError, AdapterErrorCode
+from app.model_adapters.retry_hints import provider_retry_after
 
 
 def _value(obj: Any, name: str, default: Any = None) -> Any:
@@ -50,7 +51,7 @@ def _provider_error(exc: errors.APIError) -> AdapterError:
         kind = AdapterErrorCode.INVALID_REQUEST
     else:
         kind = AdapterErrorCode.UNKNOWN_ERROR
-    return AdapterError(kind)
+    return AdapterError(kind, retry_after_seconds=provider_retry_after(exc))
 
 
 _BLOCKED = {

@@ -6,6 +6,7 @@ import math
 import random
 import re
 import signal
+import time
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
@@ -191,6 +192,10 @@ class Worker:
             )
             session.commit()
 
+    def _check_lease(self, tenant_id: UUID, run_id: UUID, token: UUID) -> None:
+        with self._session(tenant_id) as session:
+            self._owned(session, run_id, token)
+
     def _audit_claim(self, tenant_id: UUID, run_id: UUID) -> None:
         with self._session(tenant_id) as session:
             record_event(
@@ -246,6 +251,14 @@ class Worker:
             run.successful_combinations = success
             run.failed_combinations = failed
             run.completed_combinations = success + failed
+            if run.claim_count > 1:
+                logger.info(
+                    "event=run_reclaimed tenant=%s run=%s claim_count=%s completed=%s",
+                    tenant_id,
+                    run_id,
+                    run.claim_count,
+                    run.completed_combinations,
+                )
             session.commit()
             return run.created_at, items, models, done
 
@@ -315,7 +328,7 @@ class Worker:
         error: AdapterError | None,
         *,
         exhausted: bool = False,
-    ) -> None:
+    ) -> bool:
         with self._session(tenant_id) as session:
             run = self._owned(session, run_id, token, lock=True)
             existing = session.scalar(
@@ -326,7 +339,7 @@ class Worker:
                 )
             )
             if existing is not None and existing.status in TERMINAL:
-                return
+                return False
             outcome = _validated_outcome(response, error, exhausted=exhausted)
             values = dict(
                 tenant_id=tenant_id,
@@ -358,6 +371,7 @@ class Worker:
                 attempts,
                 outcome["error_code"],
             )
+            return True
 
     def _finish(
         self, tenant_id: UUID, run_id: UUID, token: UUID, failure: str | None = None
@@ -411,11 +425,17 @@ class Worker:
         item,
         model,
         deadline: datetime,
+        semaphore: asyncio.Semaphore | None = None,
     ) -> None:
+        started = time.perf_counter()
         response = None
         error = None
         attempts = 0
         exhausted = False
+        transient_failures = 0
+        semaphore = semaphore or asyncio.Semaphore(
+            self.settings.experiment_worker_concurrency
+        )
         for attempt in range(1, self.settings.experiment_max_attempts + 1):
             if datetime.now(timezone.utc) >= deadline:
                 return
@@ -452,10 +472,17 @@ class Worker:
                         ),
                     ),
                 )
-                response = await execute_generation(adapter, request)
+                # Capacity covers the provider call, never retry waiting.
+                async with semaphore:
+                    if datetime.now(timezone.utc) >= deadline:
+                        return
+                    self._check_lease(tenant_id, run_id, token)
+                    response = await execute_generation(adapter, request)
+                    completed_at = datetime.now(timezone.utc)
                 error = None
                 break
             except AdapterError as exc:
+                completed_at = datetime.now(timezone.utc)
                 error = exc
                 logger.info(
                     "attempt tenant=%s run=%s item=%s model=%s attempt=%s error=%s",
@@ -471,18 +498,54 @@ class Worker:
                     or attempts == self.settings.experiment_max_attempts
                 ):
                     break
-                delay = min(30, 2 ** (attempt - 1) + random.random())
+                delay = min(
+                    self.settings.experiment_max_retry_delay_seconds,
+                    2 ** (attempt - 1) + random.random(),
+                )
                 if exc.retry_after_seconds is not None:
                     delay = max(delay, exc.retry_after_seconds)
-                await asyncio.sleep(
-                    min(
-                        delay,
-                        max(0, (deadline - datetime.now(timezone.utc)).total_seconds()),
+                remaining = (deadline - completed_at).total_seconds()
+                if (
+                    delay > self.settings.experiment_max_retry_delay_seconds
+                    or delay >= remaining
+                ):
+                    logger.info(
+                        "event=retry_stopped tenant=%s run=%s item=%s model=%s "
+                        "attempt=%s error=%s reason=delay_limit",
+                        tenant_id,
+                        run_id,
+                        item.id,
+                        model.id,
+                        attempts,
+                        exc.code.value,
                     )
+                    break
+                transient_failures += 1
+                logger.info(
+                    "event=retry_scheduled tenant=%s run=%s item=%s model=%s "
+                    "attempt=%s error=%s delay_ms=%s",
+                    tenant_id,
+                    run_id,
+                    item.id,
+                    model.id,
+                    attempts,
+                    exc.code.value,
+                    round(delay * 1000),
                 )
-        if datetime.now(timezone.utc) < deadline:
-            if exhausted:
-                self._persist(
+                await asyncio.sleep(delay)
+                logger.info(
+                    "event=retry_resumed tenant=%s run=%s item=%s model=%s attempt=%s",
+                    tenant_id,
+                    run_id,
+                    item.id,
+                    model.id,
+                    attempts + 1,
+                )
+        # Deadline eligibility is decided at provider completion. The locked
+        # _persist transaction arbitrates against finalization and lease loss.
+        if exhausted or completed_at <= deadline:
+            try:
+                written = self._persist(
                     tenant_id,
                     run_id,
                     token,
@@ -491,19 +554,36 @@ class Worker:
                     attempts,
                     response,
                     error,
-                    exhausted=True,
+                    exhausted=exhausted,
                 )
-            else:
-                self._persist(
+            except LeaseLost:
+                logger.info(
+                    "event=outcome_rejected tenant=%s run=%s item=%s model=%s "
+                    "attempt=%s reason=lease_or_run_closed",
                     tenant_id,
                     run_id,
-                    token,
                     item.id,
                     model.id,
                     attempts,
-                    response,
-                    error,
                 )
+                raise
+            if not written:
+                return
+            logger.info(
+                "event=combination_finished tenant=%s run=%s item=%s model=%s "
+                "attempt=%s status=%s error=%s transient_failures=%s "
+                "duration_ms=%s provider_latency_ms=%s",
+                tenant_id,
+                run_id,
+                item.id,
+                model.id,
+                attempts,
+                "failed" if error else "completed",
+                error.code.value if error else None,
+                transient_failures,
+                round((time.perf_counter() - started) * 1000),
+                response.latency_ms if response else None,
+            )
 
     async def process(self, run_id: UUID, tenant_id: UUID, token: UUID) -> None:
         heartbeat = asyncio.create_task(self._heartbeat_loop(tenant_id, run_id, token))
@@ -516,10 +596,9 @@ class Worker:
             semaphore = asyncio.Semaphore(self.settings.experiment_worker_concurrency)
 
             async def invoke(item, model):
-                async with semaphore:
-                    await self._combination(
-                        tenant_id, run_id, token, item, model, deadline
-                    )
+                await self._combination(
+                    tenant_id, run_id, token, item, model, deadline, semaphore
+                )
 
             tasks = [
                 asyncio.create_task(invoke(item, model))

@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     max_experiment_combinations: int = 1000
     experiment_worker_concurrency: int = 3
     experiment_max_attempts: int = 3
+    experiment_max_retry_delay_seconds: float = 30.0
     experiment_run_deadline_seconds: int = 7200
     experiment_lease_seconds: int = 120
     experiment_poll_seconds: float = 2.0
@@ -132,7 +133,7 @@ class Settings(BaseSettings):
             raise ValueError("worker lease must be between 10 and 3600 seconds")
         return value
 
-    @field_validator("experiment_poll_seconds")
+    @field_validator("experiment_poll_seconds", "experiment_max_retry_delay_seconds")
     @classmethod
     def validate_worker_poll(cls, value: float) -> float:
         import math
