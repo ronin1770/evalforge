@@ -43,6 +43,13 @@ class Settings(BaseSettings):
     max_dataset_import_records: int = 10000
     max_argon2_concurrency: int = 4
     model_adapter_timeout_seconds: float = 60.0
+    max_experiment_combinations: int = 1000
+    experiment_worker_concurrency: int = 3
+    experiment_max_attempts: int = 3
+    experiment_run_deadline_seconds: int = 7200
+    experiment_lease_seconds: int = 120
+    experiment_poll_seconds: float = 2.0
+    worker_database_url: str | None = None
     registration_rate_limit_per_ip: int = 10
     login_rate_limit_per_ip: int = 20
     login_rate_limit_per_email_ip: int = 5
@@ -90,6 +97,11 @@ class Settings(BaseSettings):
         "login_rate_limit_per_email_ip",
         "refresh_rate_limit_per_ip",
         "logout_rate_limit_per_ip",
+        "max_experiment_combinations",
+        "experiment_worker_concurrency",
+        "experiment_max_attempts",
+        "experiment_run_deadline_seconds",
+        "experiment_lease_seconds",
     )
     @classmethod
     def validate_positive_integer(cls, value: int) -> int:
@@ -111,6 +123,22 @@ class Settings(BaseSettings):
             raise ValueError("model adapter timeout must be numeric") from exc
         if not math.isfinite(number) or number <= 0:
             raise ValueError("model adapter timeout must be finite and positive")
+        return value
+
+    @field_validator("experiment_lease_seconds")
+    @classmethod
+    def validate_worker_lease(cls, value: int) -> int:
+        if not 10 <= value <= 3600:
+            raise ValueError("worker lease must be between 10 and 3600 seconds")
+        return value
+
+    @field_validator("experiment_poll_seconds")
+    @classmethod
+    def validate_worker_poll(cls, value: float) -> float:
+        import math
+
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError("worker poll interval must be finite and positive")
         return value
 
     @property

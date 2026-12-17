@@ -167,10 +167,16 @@ class Experiment(UUIDPrimaryKeyMixin, TimestampMixin, TenantOwned, Base):
         ),
         UniqueConstraint("tenant_id", "id", name="uq_experiments_tenant_id"),
         UniqueConstraint("tenant_id", "name", name="uq_experiments_tenant_name"),
+        CheckConstraint(
+            "status IN ('draft', 'active', 'archived')", name="valid_status"
+        ),
     )
     dataset_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="draft"
+    )
 
 
 class ExperimentModel(UUIDPrimaryKeyMixin, TimestampMixin, TenantOwned, Base):
@@ -188,6 +194,7 @@ class ExperimentModel(UUIDPrimaryKeyMixin, TimestampMixin, TenantOwned, Base):
                 f"{S}.provider_configurations.id",
             ],
             ondelete="RESTRICT",
+            name="fk_run_models_tenant_configuration",
         ),
         UniqueConstraint("tenant_id", "id", name="uq_experiment_models_tenant_id"),
         UniqueConstraint(
@@ -222,13 +229,51 @@ class ExperimentRun(UUIDPrimaryKeyMixin, TimestampMixin, TenantOwned, Base):
             "status IN ('pending','running','completed','failed','cancelled')",
             name="valid_status",
         ),
+        CheckConstraint("execution_version IN (1,2)", name="execution_version"),
+        CheckConstraint(
+            "total_combinations >= 0 AND completed_combinations >= 0 AND "
+            "successful_combinations >= 0 AND failed_combinations >= 0 AND "
+            "completed_combinations = successful_combinations + "
+            "failed_combinations AND "
+            "completed_combinations <= total_combinations AND claim_count >= 0",
+            name="progress",
+        ),
         Index("ix_experiment_runs_tenant_status", "tenant_id", "status"),
         Index("ix_experiment_runs_tenant_experiment", "tenant_id", "experiment_id"),
+        Index(
+            "ix_experiment_runs_claim",
+            "execution_version",
+            "status",
+            "lease_expires_at",
+            "created_at",
+        ),
     )
     experiment_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, server_default="pending"
     )
+    execution_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="2"
+    )
+    total_combinations: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    completed_combinations: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    successful_combinations: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    failed_combinations: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claim_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    failure_summary: Mapped[str | None] = mapped_column(String(255))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -282,6 +327,14 @@ class ExperimentRunModel(UUIDPrimaryKeyMixin, TenantOwned, Base):
     __tablename__ = "experiment_run_models"
     __table_args__ = (
         ForeignKeyConstraint(
+            ["tenant_id", "provider_configuration_id"],
+            [
+                f"{S}.provider_configurations.tenant_id",
+                f"{S}.provider_configurations.id",
+            ],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
             ["tenant_id", "experiment_run_id"],
             [f"{S}.experiment_runs.tenant_id", f"{S}.experiment_runs.id"],
             ondelete="CASCADE",
@@ -306,6 +359,9 @@ class ExperimentRunModel(UUIDPrimaryKeyMixin, TenantOwned, Base):
     )
     experiment_model_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), nullable=False
+    )
+    provider_configuration_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True)
     )
     provider_name: Mapped[str] = mapped_column(String(100), nullable=False)
     model_name: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -393,3 +449,4 @@ class ModelResponse(UUIDPrimaryKeyMixin, TimestampMixin, TenantOwned, Base):
     )
     error_code: Mapped[str | None] = mapped_column(String(100))
     error_message: Mapped[str | None] = mapped_column(Text)
+    provider_response_id: Mapped[str | None] = mapped_column(String(255))

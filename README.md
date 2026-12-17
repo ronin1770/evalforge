@@ -325,7 +325,9 @@ psql --host 127.0.0.1 \
 
 If `.env` does not exist, copy the example without overwriting any existing local
 configuration. Replace both `change-me` placeholders with the URL-encoded
-passwords for their respective roles, and apply the migrations:
+passwords for their respective roles. Rerun `scripts/create_roles.sql` and
+`scripts/init_database.sql` before upgrading an existing database so the P2-11
+worker roles exist, then apply the migrations:
 
 ```bash
 cp --no-clobber .env.example .env
@@ -342,6 +344,41 @@ catalogue is read-only to the application role. Inspect the resulting tables wit
 psql --host 127.0.0.1 --username evalforge_migrator \
   --dbname evalforge --command '\dt evalforge.*' --password
 ```
+
+### Experiment execution worker
+
+P2-11 uses committed `pending` runs as its durable PostgreSQL queue. Before
+applying migration `20261217_0011`, rerun `scripts/create_roles.sql` as the
+PostgreSQL administrator and `scripts/init_database.sql` as the provisioner to
+create the separate claim owner and worker login. Assign the `evalforge_worker`
+password with `\password evalforge_worker`, then set `WORKER_DATABASE_URL` to
+its PostgreSQL URL. The worker login cannot invoke the API role's broad table
+privileges; a restricted function claims runs across tenants, and normal worker
+queries use tenant-scoped RLS.
+
+Provision an inactive service identity for each tenant before starting its runs:
+
+```bash
+python -m scripts.provision_experiment_worker TENANT_UUID
+```
+
+Repeat this command when a new tenant is created. The service account has no
+interactive login. Then start one or more separately managed worker processes:
+
+```bash
+python -m app.experiment_worker
+```
+
+The worker polls every 2 seconds by default, maintains a 120-second lease,
+allows 3 concurrent provider calls, retries a combination at most 3 total
+times, and fails incomplete runs after 2 hours. Configure these values with
+the `EXPERIMENT_*` variables in `.env.example`. On SIGTERM or SIGINT the worker
+stops claiming new runs and drains its current run. If the process exits before
+draining, in-flight work is replayed after lease expiry. Provider calls can be billed more than once
+after a crash, while persisted terminal rows remain unique. Historical
+version-1 runs remain readable and are never dispatched by this worker.
+Executor latency is stored as integer milliseconds using Python's nearest-even
+rounding, clamped to PostgreSQL's 32-bit integer limit.
 
 Verify that the API login can connect but cannot create persistent tables:
 
@@ -744,6 +781,12 @@ and does not accept temperature. Configuration CRUD makes no provider call.
 Configurations created before P2-09 retain a null model until explicitly
 updated; they cannot resolve for execution until a model is set. Existing
 `experiment_models.model_name` remains the experiment-specific model selection.
+P2-10 stores the selected model and supported inference defaults in
+`experiment_models.model_name` and `parameters` when a configuration is attached.
+Future execution must use those stored values with the referenced configuration's
+live, authorized provider identity and credentials. The current configuration
+resolver returns live model/default values and must not override an experiment's
+stored selection when execution is implemented.
 The database rejects deletion of configurations referenced by experiment
 models. Historical experiment reproducibility must use experiment-specific
 selections and snapshots when those workflows are implemented.

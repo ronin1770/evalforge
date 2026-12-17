@@ -141,7 +141,7 @@ def test_response_rejects_cross_run_and_duplicates(database_urls):
             for run in (run_a, run_b):
                 conn.execute(
                     text(
-                        "INSERT INTO evalforge.experiment_runs (id, tenant_id, experiment_id) VALUES (:id, :tenant, :experiment)"
+                        "INSERT INTO evalforge.experiment_runs (id, tenant_id, experiment_id, execution_version) VALUES (:id, :tenant, :experiment, 1)"
                     ),
                     {"id": run, "tenant": tenant, "experiment": experiment},
                 )

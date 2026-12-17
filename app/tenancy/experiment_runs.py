@@ -1,0 +1,277 @@
+"""Tenant-scoped experiment execution snapshots and read APIs."""
+
+from uuid import UUID, uuid4
+
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.audit import record_event
+from app.core.exceptions import ApplicationError
+from app.db.models import (
+    Dataset,
+    DatasetItem,
+    ExperimentModel,
+    ExperimentRun,
+    ExperimentRunItem,
+    ExperimentRunModel,
+    ModelProvider,
+    ModelResponse,
+)
+from app.model_adapters.contracts import ModelRequest
+from app.tenancy.access import TenantContext, tenant_scoped
+from app.tenancy.experiments import _configurations, get_experiment
+
+
+def _missing() -> ApplicationError:
+    return ApplicationError(
+        "Experiment run not found.", code="experiment_run_not_found", status_code=404
+    )
+
+
+def get_run(
+    session: Session, context: TenantContext, experiment_id: UUID, run_id: UUID
+) -> ExperimentRun:
+    run = session.scalar(
+        tenant_scoped(
+            select(ExperimentRun).where(
+                ExperimentRun.id == run_id, ExperimentRun.experiment_id == experiment_id
+            ),
+            ExperimentRun,
+            context,
+        )
+    )
+    if run is None:
+        raise _missing()
+    return run
+
+
+def create_run(
+    session: Session,
+    context: TenantContext,
+    user_id: UUID,
+    experiment_id: UUID,
+    max_combinations: int,
+    default_timeout_seconds: float,
+) -> ExperimentRun:
+    experiment = get_experiment(session, context, experiment_id, lock=True)
+    if experiment.status != "active":
+        raise ApplicationError(
+            "Experiment is not active.", code="experiment_not_active", status_code=409
+        )
+    dataset = session.scalar(
+        tenant_scoped(
+            select(Dataset)
+            .where(Dataset.id == experiment.dataset_id)
+            .with_for_update(),
+            Dataset,
+            context,
+        )
+    )
+    if dataset is None or dataset.status != "active":
+        raise ApplicationError(
+            "Dataset is unavailable.",
+            code="experiment_dataset_unavailable",
+            status_code=422,
+        )
+    items = list(
+        session.scalars(
+            tenant_scoped(
+                select(DatasetItem)
+                .where(DatasetItem.dataset_id == dataset.id)
+                .order_by(DatasetItem.ordinal, DatasetItem.id),
+                DatasetItem,
+                context,
+            )
+        )
+    )
+    models = list(
+        session.scalars(
+            tenant_scoped(
+                select(ExperimentModel)
+                .where(ExperimentModel.experiment_id == experiment.id)
+                .order_by(ExperimentModel.id),
+                ExperimentModel,
+                context,
+            )
+        )
+    )
+    if not items or not models:
+        raise ApplicationError(
+            "Experiment requires items and models.",
+            code="experiment_empty",
+            status_code=422,
+        )
+    total = len(items) * len(models)
+    if total > max_combinations:
+        raise ApplicationError(
+            "Experiment exceeds combination limit.",
+            code="experiment_run_too_large",
+            status_code=422,
+        )
+    configurations = {
+        c.id: c
+        for c in _configurations(
+            session, context, [m.provider_configuration_id for m in models]
+        )
+    }
+    run = ExperimentRun(
+        id=uuid4(),
+        tenant_id=context.tenant_id,
+        experiment_id=experiment.id,
+        status="pending",
+        execution_version=2,
+        total_combinations=total,
+        completed_combinations=0,
+        successful_combinations=0,
+        failed_combinations=0,
+    )
+    session.add(run)
+    for item in items:
+        session.add(
+            ExperimentRunItem(
+                id=uuid4(),
+                tenant_id=context.tenant_id,
+                experiment_run_id=run.id,
+                dataset_item_id=item.id,
+                ordinal=item.ordinal,
+                prompt=item.prompt,
+                context=item.context,
+                reference_response=item.reference_response,
+                item_metadata=item.item_metadata,
+            )
+        )
+    for model in models:
+        configuration = configurations[model.provider_configuration_id]
+        provider = session.scalar(
+            select(ModelProvider.name).where(
+                ModelProvider.id == configuration.provider_id
+            )
+        )
+        parameters = dict(model.parameters)
+        parameters.setdefault("timeout_seconds", default_timeout_seconds)
+        try:
+            for item in items:
+                ModelRequest(
+                    model=model.model_name,
+                    prompt=item.prompt,
+                    context=item.context,
+                    **parameters,
+                )
+        except (ValidationError, TypeError):
+            raise ApplicationError(
+                "Experiment inputs are invalid.",
+                code="experiment_run_invalid_input",
+                status_code=422,
+            ) from None
+        session.add(
+            ExperimentRunModel(
+                id=uuid4(),
+                tenant_id=context.tenant_id,
+                experiment_run_id=run.id,
+                experiment_model_id=model.id,
+                provider_configuration_id=configuration.id,
+                provider_name=provider,
+                model_name=model.model_name,
+                parameters=parameters,
+            )
+        )
+    record_event(
+        session,
+        action="experiment_run.create",
+        resource_type="experiment_run",
+        resource_id=run.id,
+        tenant_id=context.tenant_id,
+        user_id=user_id,
+        status="success",
+    )
+    session.commit()
+    return run
+
+
+def list_runs(
+    session: Session,
+    context: TenantContext,
+    experiment_id: UUID,
+    limit: int,
+    offset: int,
+) -> list[ExperimentRun]:
+    get_experiment(session, context, experiment_id)
+    return list(
+        session.scalars(
+            tenant_scoped(
+                select(ExperimentRun)
+                .where(ExperimentRun.experiment_id == experiment_id)
+                .order_by(ExperimentRun.created_at.desc(), ExperimentRun.id.desc())
+                .limit(limit)
+                .offset(offset),
+                ExperimentRun,
+                context,
+            )
+        )
+    )
+
+
+def list_results(
+    session: Session,
+    context: TenantContext,
+    experiment_id: UUID,
+    run_id: UUID,
+    limit: int,
+    offset: int,
+) -> list[dict]:
+    get_run(session, context, experiment_id, run_id)
+    query = tenant_scoped(
+        select(
+            ModelResponse,
+            ExperimentRunItem.dataset_item_id,
+            ExperimentRunModel.experiment_model_id,
+        )
+        .join(
+            ExperimentRunItem,
+            (ExperimentRunItem.tenant_id == ModelResponse.tenant_id)
+            & (ExperimentRunItem.experiment_run_id == ModelResponse.experiment_run_id)
+            & (ExperimentRunItem.id == ModelResponse.experiment_run_item_id),
+        )
+        .join(
+            ExperimentRunModel,
+            (ExperimentRunModel.tenant_id == ModelResponse.tenant_id)
+            & (ExperimentRunModel.experiment_run_id == ModelResponse.experiment_run_id)
+            & (ExperimentRunModel.id == ModelResponse.experiment_run_model_id),
+        )
+        .where(
+            ModelResponse.experiment_run_id == run_id,
+            ModelResponse.status.in_(("completed", "failed")),
+        )
+        .order_by(ModelResponse.created_at, ModelResponse.id)
+        .limit(limit)
+        .offset(offset),
+        ModelResponse,
+        context,
+    )
+    return [
+        {
+            **{
+                key: getattr(result, key)
+                for key in (
+                    "id",
+                    "experiment_run_item_id",
+                    "experiment_run_model_id",
+                    "status",
+                    "response_text",
+                    "input_tokens",
+                    "output_tokens",
+                    "total_tokens",
+                    "latency_ms",
+                    "finish_reason",
+                    "provider_response_id",
+                    "attempt_count",
+                    "error_code",
+                    "error_message",
+                )
+            },
+            "dataset_item_id": dataset_item_id,
+            "experiment_model_id": experiment_model_id,
+        }
+        for result, dataset_item_id, experiment_model_id in session.execute(query)
+    ]

@@ -20,13 +20,15 @@ REVOKE CONNECT, CREATE, TEMPORARY
     ON DATABASE :"database_name" FROM PUBLIC;
 GRANT CONNECT
     ON DATABASE :"database_name"
-    TO evalforge_provisioner, evalforge_migrator, evalforge_app;
+    TO evalforge_provisioner, evalforge_migrator, evalforge_app,
+       evalforge_run_claim_owner, evalforge_worker;
 
 CREATE SCHEMA IF NOT EXISTS evalforge AUTHORIZATION evalforge_owner;
 REVOKE ALL ON SCHEMA evalforge FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
 GRANT USAGE ON SCHEMA evalforge TO evalforge_app;
+GRANT USAGE ON SCHEMA evalforge TO evalforge_run_claim_owner, evalforge_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE
     ON ALL TABLES IN SCHEMA evalforge TO evalforge_app;
 GRANT USAGE, SELECT

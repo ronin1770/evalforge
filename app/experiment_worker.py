@@ -1,0 +1,506 @@
+"""PostgreSQL-backed, tenant-scoped experiment execution worker."""
+
+import asyncio
+import logging
+import random
+import signal
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
+
+from pydantic import SecretStr
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.audit import record_event
+from app.core.config import Settings, get_settings
+from app.core.logging import configure_logging
+from app.db.models import (
+    ExperimentRun,
+    ExperimentRunItem,
+    ExperimentRunModel,
+    Membership,
+    ModelResponse,
+    ProviderConfiguration,
+    User,
+)
+from app.db.session import create_database_engine
+from app.db.tenant_context import set_identity, set_tenant
+from app.model_adapters.contracts import AdapterRuntimeConfig, ModelRequest
+from app.model_adapters.errors import AdapterError, AdapterErrorCode
+from app.model_adapters.execution import execute_generation
+from app.model_adapters.registry import supported_registry
+
+logger = logging.getLogger(__name__)
+TERMINAL = ("completed", "failed")
+
+
+class LeaseLost(Exception):
+    """The worker no longer owns the run."""
+
+
+class Worker:
+    def __init__(self, settings: Settings):
+        if not settings.worker_database_url:
+            raise ValueError("WORKER_DATABASE_URL is required")
+        if not 10 <= settings.experiment_lease_seconds <= 3600:
+            raise ValueError("experiment_lease_seconds must be 10..3600")
+        if (
+            settings.experiment_worker_concurrency < 1
+            or settings.experiment_max_attempts < 1
+        ):
+            raise ValueError("worker concurrency and attempts must be positive")
+        self.settings = settings
+        self.engine = create_database_engine(settings.worker_database_url)
+        self.sessions = sessionmaker(
+            bind=self.engine, expire_on_commit=False, autoflush=False
+        )
+        self.registry = supported_registry()
+
+    def _claim(self):
+        with self.engine.begin() as connection:
+            row = connection.execute(
+                text(
+                    "SELECT run_id, tenant_id, token "
+                    "FROM evalforge.claim_next_experiment_run(:lease)"
+                ),
+                {"lease": self.settings.experiment_lease_seconds},
+            ).first()
+            return tuple(row) if row else None
+
+    def _session(self, tenant_id: UUID) -> Session:
+        session = self.sessions()
+        # The service identity is inactive for login but is a real tenant member.
+        email = f"evalforge-worker+{tenant_id}@internal.invalid"
+        user_id = session.scalar(
+            select(User.id).where(User.email == email, User.is_active.is_(False))
+        )
+        if user_id is None:
+            session.close()
+            raise RuntimeError("Worker service identity is not provisioned")
+        set_identity(session, user_id)
+        set_tenant(session, tenant_id)
+        member = session.scalar(
+            select(Membership.id).where(
+                Membership.user_id == user_id,
+                Membership.tenant_id == tenant_id,
+                Membership.status == "active",
+            )
+        )
+        if member is None:
+            session.close()
+            raise RuntimeError("Worker service membership is not provisioned")
+        return session
+
+    def _owned(
+        self, session: Session, run_id: UUID, token: UUID, *, lock: bool = False
+    ) -> ExperimentRun:
+        query = select(ExperimentRun).where(
+            ExperimentRun.id == run_id,
+            ExperimentRun.tenant_id == UUID(session.info["rls_tenant_id"]),
+            ExperimentRun.status == "running",
+            ExperimentRun.execution_version == 2,
+            ExperimentRun.lease_token == token,
+            ExperimentRun.lease_expires_at > func.now(),
+        )
+        if lock:
+            query = query.with_for_update()
+        run = session.scalar(query)
+        if run is None:
+            raise LeaseLost()
+        return run
+
+    def _heartbeat(self, tenant_id: UUID, run_id: UUID, token: UUID) -> None:
+        with self._session(tenant_id) as session:
+            run = self._owned(session, run_id, token, lock=True)
+            run.heartbeat_at = session.scalar(select(func.now()))
+            run.lease_expires_at = run.heartbeat_at + timedelta(
+                seconds=self.settings.experiment_lease_seconds
+            )
+            session.commit()
+
+    def _audit_claim(self, tenant_id: UUID, run_id: UUID) -> None:
+        with self._session(tenant_id) as session:
+            record_event(
+                session,
+                action="experiment_run.claim",
+                resource_type="experiment_run",
+                resource_id=run_id,
+                tenant_id=tenant_id,
+                user_id=UUID(session.info["rls_user_id"]),
+                status="success",
+            )
+            session.commit()
+
+    async def _heartbeat_loop(self, tenant_id: UUID, run_id: UUID, token: UUID) -> None:
+        while True:
+            await asyncio.sleep(self.settings.experiment_lease_seconds / 3)
+            self._heartbeat(tenant_id, run_id, token)
+
+    def _load(self, tenant_id: UUID, run_id: UUID, token: UUID):
+        with self._session(tenant_id) as session:
+            run = self._owned(session, run_id, token, lock=True)
+            items = list(
+                session.scalars(
+                    select(ExperimentRunItem)
+                    .where(ExperimentRunItem.experiment_run_id == run_id)
+                    .order_by(ExperimentRunItem.ordinal, ExperimentRunItem.id)
+                )
+            )
+            models = list(
+                session.scalars(
+                    select(ExperimentRunModel)
+                    .where(ExperimentRunModel.experiment_run_id == run_id)
+                    .order_by(ExperimentRunModel.id)
+                )
+            )
+            done = set(
+                session.execute(
+                    select(
+                        ModelResponse.experiment_run_item_id,
+                        ModelResponse.experiment_run_model_id,
+                    ).where(
+                        ModelResponse.experiment_run_id == run_id,
+                        ModelResponse.status.in_(TERMINAL),
+                    )
+                ).all()
+            )
+            success, failed = session.execute(
+                select(
+                    func.count().filter(ModelResponse.status == "completed"),
+                    func.count().filter(ModelResponse.status == "failed"),
+                ).where(ModelResponse.experiment_run_id == run_id)
+            ).one()
+            run.successful_combinations = success
+            run.failed_combinations = failed
+            run.completed_combinations = success + failed
+            session.commit()
+            return run.created_at, items, models, done
+
+    def _credential(self, tenant_id: UUID, configuration_id: UUID | None) -> str:
+        if configuration_id is None:
+            raise AdapterError(AdapterErrorCode.INVALID_REQUEST)
+        with self._session(tenant_id) as session:
+            configuration = session.scalar(
+                select(ProviderConfiguration).where(
+                    ProviderConfiguration.id == configuration_id,
+                    ProviderConfiguration.tenant_id == tenant_id,
+                    ProviderConfiguration.is_active.is_(True),
+                )
+            )
+            if configuration is None:
+                raise AdapterError(AdapterErrorCode.AUTHENTICATION_ERROR)
+            try:
+                return configuration.get_credentials(self.settings)
+            except (ValueError, RuntimeError):
+                raise AdapterError(AdapterErrorCode.AUTHENTICATION_ERROR) from None
+
+    def _begin_attempt(
+        self, tenant_id: UUID, run_id: UUID, token: UUID, item_id: UUID, model_id: UUID
+    ) -> int:
+        """Reserve one durable attempt before an external provider call."""
+        with self._session(tenant_id) as session:
+            self._owned(session, run_id, token, lock=True)
+            result = session.scalar(
+                select(ModelResponse).where(
+                    ModelResponse.experiment_run_id == run_id,
+                    ModelResponse.experiment_run_item_id == item_id,
+                    ModelResponse.experiment_run_model_id == model_id,
+                )
+            )
+            if result is not None and result.status in TERMINAL:
+                return 0
+            if (
+                result is not None
+                and result.attempt_count >= self.settings.experiment_max_attempts
+            ):
+                return -result.attempt_count
+            if result is None:
+                result = ModelResponse(
+                    tenant_id=tenant_id,
+                    experiment_run_id=run_id,
+                    experiment_run_item_id=item_id,
+                    experiment_run_model_id=model_id,
+                    status="running",
+                    attempt_count=1,
+                )
+                session.add(result)
+            else:
+                result.status = "running"
+                result.attempt_count += 1
+            session.commit()
+            return result.attempt_count
+
+    def _persist(
+        self,
+        tenant_id: UUID,
+        run_id: UUID,
+        token: UUID,
+        item_id: UUID,
+        model_id: UUID,
+        attempts: int,
+        response,
+        error: AdapterError | None,
+    ) -> None:
+        with self._session(tenant_id) as session:
+            run = self._owned(session, run_id, token, lock=True)
+            existing = session.scalar(
+                select(ModelResponse).where(
+                    ModelResponse.experiment_run_id == run_id,
+                    ModelResponse.experiment_run_item_id == item_id,
+                    ModelResponse.experiment_run_model_id == model_id,
+                )
+            )
+            if existing is not None and existing.status in TERMINAL:
+                return
+            latency = (
+                None
+                if response is None or response.latency_ms is None
+                else min(2147483647, max(0, round(response.latency_ms)))
+            )
+            values = dict(
+                tenant_id=tenant_id,
+                experiment_run_id=run_id,
+                experiment_run_item_id=item_id,
+                experiment_run_model_id=model_id,
+                status="failed" if error else "completed",
+                response_text=response.response_text if response else None,
+                input_tokens=response.usage.input_tokens if response else None,
+                output_tokens=response.usage.output_tokens if response else None,
+                total_tokens=response.usage.total_tokens if response else None,
+                latency_ms=latency,
+                finish_reason=response.finish_reason.value if response else None,
+                provider_response_id=(
+                    response.provider_request_id
+                    if response
+                    else error.provider_request_id
+                    if error
+                    else None
+                ),
+                attempt_count=attempts,
+                error_code=error.code.value if error else None,
+                error_message=error.message if error else None,
+            )
+            if existing is None:
+                session.add(ModelResponse(**values))
+            else:
+                for key, value in values.items():
+                    setattr(existing, key, value)
+            run.completed_combinations += 1
+            if error:
+                run.failed_combinations += 1
+            else:
+                run.successful_combinations += 1
+            session.commit()
+            logger.info(
+                "result tenant=%s run=%s item=%s model=%s "
+                "status=%s attempts=%s error=%s",
+                tenant_id,
+                run_id,
+                item_id,
+                model_id,
+                "failed" if error else "completed",
+                attempts,
+                error.code.value if error else None,
+            )
+
+    def _finish(
+        self, tenant_id: UUID, run_id: UUID, token: UUID, failure: str | None = None
+    ) -> None:
+        with self._session(tenant_id) as session:
+            run = self._owned(session, run_id, token, lock=True)
+            success, failed = session.execute(
+                select(
+                    func.count().filter(ModelResponse.status == "completed"),
+                    func.count().filter(ModelResponse.status == "failed"),
+                ).where(ModelResponse.experiment_run_id == run_id)
+            ).one()
+            run.successful_combinations = success
+            run.failed_combinations = failed
+            run.completed_combinations = success + failed
+            if failure is None and run.completed_combinations != run.total_combinations:
+                raise RuntimeError("Run has unfinished combinations")
+            run.status = "failed" if failure else "completed"
+            run.failure_summary = failure
+            run.completed_at = session.scalar(select(func.now()))
+            run.lease_token = None
+            run.lease_expires_at = None
+            record_event(
+                session,
+                action="experiment_run.failed"
+                if failure
+                else "experiment_run.completed",
+                resource_type="experiment_run",
+                resource_id=run_id,
+                tenant_id=tenant_id,
+                user_id=UUID(session.info["rls_user_id"]),
+                status="success",
+            )
+            session.commit()
+            logger.info(
+                "finalized tenant=%s run=%s status=%s completed=%s "
+                "total=%s failures=%s",
+                tenant_id,
+                run_id,
+                run.status,
+                run.completed_combinations,
+                run.total_combinations,
+                run.failed_combinations,
+            )
+
+    async def _combination(
+        self,
+        tenant_id: UUID,
+        run_id: UUID,
+        token: UUID,
+        item,
+        model,
+        deadline: datetime,
+    ) -> None:
+        response = None
+        error = None
+        attempts = 0
+        for attempt in range(1, self.settings.experiment_max_attempts + 1):
+            if datetime.now(timezone.utc) >= deadline:
+                return
+            reserved = self._begin_attempt(tenant_id, run_id, token, item.id, model.id)
+            if reserved == 0:
+                return
+            if reserved < 0:
+                attempts = -reserved
+                error = AdapterError(AdapterErrorCode.UNKNOWN_ERROR)
+                break
+            attempts = reserved
+            try:
+                credential = self._credential(
+                    tenant_id, model.provider_configuration_id
+                )
+                adapter = self.registry.resolve(
+                    AdapterRuntimeConfig(
+                        provider=model.provider_name, credentials=SecretStr(credential)
+                    )
+                )
+                request = ModelRequest(
+                    model=model.model_name,
+                    prompt=item.prompt,
+                    context=item.context,
+                    temperature=model.parameters.get("temperature"),
+                    max_output_tokens=model.parameters.get("max_output_tokens"),
+                    timeout_seconds=min(
+                        model.parameters.get("timeout_seconds")
+                        or self.settings.model_adapter_timeout_seconds,
+                        max(
+                            0.001,
+                            (deadline - datetime.now(timezone.utc)).total_seconds(),
+                        ),
+                    ),
+                )
+                response = await execute_generation(adapter, request)
+                error = None
+                break
+            except AdapterError as exc:
+                error = exc
+                logger.info(
+                    "attempt tenant=%s run=%s item=%s model=%s attempt=%s error=%s",
+                    tenant_id,
+                    run_id,
+                    item.id,
+                    model.id,
+                    attempts,
+                    exc.code.value,
+                )
+                if (
+                    not exc.retryable
+                    or attempts == self.settings.experiment_max_attempts
+                ):
+                    break
+                delay = min(30, 2 ** (attempt - 1) + random.random())
+                if exc.retry_after_seconds is not None:
+                    delay = max(delay, exc.retry_after_seconds)
+                await asyncio.sleep(
+                    min(
+                        delay,
+                        max(0, (deadline - datetime.now(timezone.utc)).total_seconds()),
+                    )
+                )
+        if datetime.now(timezone.utc) < deadline:
+            self._persist(
+                tenant_id, run_id, token, item.id, model.id, attempts, response, error
+            )
+
+    async def process(self, run_id: UUID, tenant_id: UUID, token: UUID) -> None:
+        heartbeat = asyncio.create_task(self._heartbeat_loop(tenant_id, run_id, token))
+        try:
+            self._audit_claim(tenant_id, run_id)
+            created, items, models, done = self._load(tenant_id, run_id, token)
+            deadline = created + timedelta(
+                seconds=self.settings.experiment_run_deadline_seconds
+            )
+            semaphore = asyncio.Semaphore(self.settings.experiment_worker_concurrency)
+
+            async def invoke(item, model):
+                async with semaphore:
+                    await self._combination(
+                        tenant_id, run_id, token, item, model, deadline
+                    )
+
+            tasks = [
+                asyncio.create_task(invoke(item, model))
+                for item in items
+                for model in models
+                if (item.id, model.id) not in done
+            ]
+            if tasks:
+                await asyncio.gather(*tasks)
+            if datetime.now(timezone.utc) >= deadline:
+                self._finish(tenant_id, run_id, token, "Run deadline exceeded")
+            else:
+                self._finish(tenant_id, run_id, token)
+        except LeaseLost:
+            logger.info("Lease lost for run %s", run_id)
+        except Exception:
+            logger.exception("Experiment run %s failed", run_id)
+            try:
+                self._finish(tenant_id, run_id, token, "Run execution failed")
+            except LeaseLost:
+                pass
+            except Exception:
+                logger.exception("Could not finalize failed run %s", run_id)
+        finally:
+            heartbeat.cancel()
+            try:
+                await heartbeat
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("Heartbeat stopped for run %s", run_id)
+
+    async def serve(self) -> None:
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for name in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(name, stop.set)
+            except NotImplementedError:
+                pass
+        while not stop.is_set():
+            claim = self._claim()
+            if claim is None:
+                try:
+                    await asyncio.wait_for(
+                        stop.wait(), timeout=self.settings.experiment_poll_seconds
+                    )
+                except asyncio.TimeoutError:
+                    pass
+                continue
+            logger.info("claimed run=%s tenant=%s", claim[0], claim[1])
+            await self.process(*claim)
+
+
+def main() -> None:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    asyncio.run(Worker(settings).serve())
+
+
+if __name__ == "__main__":
+    main()
