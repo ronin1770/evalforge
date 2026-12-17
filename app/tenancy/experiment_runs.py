@@ -219,6 +219,10 @@ def list_results(
     run_id: UUID,
     limit: int,
     offset: int,
+    dataset_item_id: UUID | None = None,
+    experiment_model_id: UUID | None = None,
+    status: str | None = None,
+    result_id: UUID | None = None,
 ) -> list[dict]:
     get_run(session, context, experiment_id, run_id)
     query = tenant_scoped(
@@ -249,6 +253,16 @@ def list_results(
         ModelResponse,
         context,
     )
+    if dataset_item_id is not None:
+        query = query.where(ExperimentRunItem.dataset_item_id == dataset_item_id)
+    if experiment_model_id is not None:
+        query = query.where(
+            ExperimentRunModel.experiment_model_id == experiment_model_id
+        )
+    if status is not None:
+        query = query.where(ModelResponse.status == status)
+    if result_id is not None:
+        query = query.where(ModelResponse.id == result_id)
     return [
         {
             **{
@@ -275,3 +289,20 @@ def list_results(
         }
         for result, dataset_item_id, experiment_model_id in session.execute(query)
     ]
+
+
+def get_result(
+    session: Session,
+    context: TenantContext,
+    experiment_id: UUID,
+    run_id: UUID,
+    result_id: UUID,
+) -> dict:
+    rows = list_results(
+        session, context, experiment_id, run_id, 1, 0, result_id=result_id
+    )
+    if not rows:
+        raise ApplicationError(
+            "Result not found.", code="result_not_found", status_code=404
+        )
+    return rows[0]

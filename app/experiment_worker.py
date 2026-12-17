@@ -2,7 +2,9 @@
 
 import asyncio
 import logging
+import math
 import random
+import re
 import signal
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
@@ -32,6 +34,77 @@ from app.model_adapters.registry import supported_registry
 
 logger = logging.getLogger(__name__)
 TERMINAL = ("completed", "failed")
+MAX_RESPONSE_BYTES = 1024 * 1024
+SAFE_PROVIDER_ID = re.compile(r"[A-Za-z0-9_.:-]{1,255}\Z", re.ASCII)
+EXHAUSTED_MESSAGE = "Execution attempt exhausted without a committed provider outcome."
+
+
+def _safe_provider_id(value: str | None) -> str | None:
+    return (
+        value if isinstance(value, str) and SAFE_PROVIDER_ID.fullmatch(value) else None
+    )
+
+
+def _validated_outcome(
+    response, error: AdapterError | None, *, exhausted=False
+) -> dict:
+    """Validate normalized metrics and prepare only safe, bounded result fields."""
+    if response is not None:
+        usage = response.usage
+        for field in ("input_tokens", "output_tokens", "total_tokens"):
+            value = getattr(usage, field)
+            if value is not None and (
+                type(value) is not int or value < 0 or value > 2147483647
+            ):
+                raise ValueError(f"invalid {field}")
+        latency = response.latency_ms
+        if latency is not None:
+            if (
+                isinstance(latency, bool)
+                or not isinstance(latency, (int, float))
+                or not math.isfinite(latency)
+                or latency < 0
+                or latency > 2147483647
+            ):
+                raise ValueError("invalid latency_ms")
+        if not isinstance(response.response_text, str):
+            raise ValueError("invalid response_text")
+        oversized = len(response.response_text.encode("utf-8")) > MAX_RESPONSE_BYTES
+    else:
+        usage = None
+        latency = None
+        oversized = False
+    effective_error = (
+        AdapterError(AdapterErrorCode.INVALID_RESPONSE) if oversized else error
+    )
+    return dict(
+        status="failed" if effective_error else "completed",
+        response_text=None
+        if oversized
+        else response.response_text
+        if response
+        else None,
+        input_tokens=usage.input_tokens if usage else None,
+        output_tokens=usage.output_tokens if usage else None,
+        total_tokens=usage.total_tokens if usage else None,
+        latency_ms=round(latency) if latency is not None else None,
+        finish_reason=response.finish_reason.value
+        if response and not oversized
+        else None,
+        provider_response_id=_safe_provider_id(
+            response.provider_request_id
+            if response
+            else error.provider_request_id
+            if error
+            else None
+        ),
+        error_code=effective_error.code.value if effective_error else None,
+        error_message=EXHAUSTED_MESSAGE
+        if exhausted
+        else effective_error.message
+        if effective_error
+        else None,
+    )
 
 
 class LeaseLost(Exception):
@@ -240,6 +313,8 @@ class Worker:
         attempts: int,
         response,
         error: AdapterError | None,
+        *,
+        exhausted: bool = False,
     ) -> None:
         with self._session(tenant_id) as session:
             run = self._owned(session, run_id, token, lock=True)
@@ -252,33 +327,14 @@ class Worker:
             )
             if existing is not None and existing.status in TERMINAL:
                 return
-            latency = (
-                None
-                if response is None or response.latency_ms is None
-                else min(2147483647, max(0, round(response.latency_ms)))
-            )
+            outcome = _validated_outcome(response, error, exhausted=exhausted)
             values = dict(
                 tenant_id=tenant_id,
                 experiment_run_id=run_id,
                 experiment_run_item_id=item_id,
                 experiment_run_model_id=model_id,
-                status="failed" if error else "completed",
-                response_text=response.response_text if response else None,
-                input_tokens=response.usage.input_tokens if response else None,
-                output_tokens=response.usage.output_tokens if response else None,
-                total_tokens=response.usage.total_tokens if response else None,
-                latency_ms=latency,
-                finish_reason=response.finish_reason.value if response else None,
-                provider_response_id=(
-                    response.provider_request_id
-                    if response
-                    else error.provider_request_id
-                    if error
-                    else None
-                ),
                 attempt_count=attempts,
-                error_code=error.code.value if error else None,
-                error_message=error.message if error else None,
+                **outcome,
             )
             if existing is None:
                 session.add(ModelResponse(**values))
@@ -286,7 +342,7 @@ class Worker:
                 for key, value in values.items():
                     setattr(existing, key, value)
             run.completed_combinations += 1
-            if error:
+            if outcome["status"] == "failed":
                 run.failed_combinations += 1
             else:
                 run.successful_combinations += 1
@@ -298,9 +354,9 @@ class Worker:
                 run_id,
                 item_id,
                 model_id,
-                "failed" if error else "completed",
+                outcome["status"],
                 attempts,
-                error.code.value if error else None,
+                outcome["error_code"],
             )
 
     def _finish(
@@ -359,6 +415,7 @@ class Worker:
         response = None
         error = None
         attempts = 0
+        exhausted = False
         for attempt in range(1, self.settings.experiment_max_attempts + 1):
             if datetime.now(timezone.utc) >= deadline:
                 return
@@ -368,6 +425,7 @@ class Worker:
             if reserved < 0:
                 attempts = -reserved
                 error = AdapterError(AdapterErrorCode.UNKNOWN_ERROR)
+                exhausted = True
                 break
             attempts = reserved
             try:
@@ -423,9 +481,29 @@ class Worker:
                     )
                 )
         if datetime.now(timezone.utc) < deadline:
-            self._persist(
-                tenant_id, run_id, token, item.id, model.id, attempts, response, error
-            )
+            if exhausted:
+                self._persist(
+                    tenant_id,
+                    run_id,
+                    token,
+                    item.id,
+                    model.id,
+                    attempts,
+                    response,
+                    error,
+                    exhausted=True,
+                )
+            else:
+                self._persist(
+                    tenant_id,
+                    run_id,
+                    token,
+                    item.id,
+                    model.id,
+                    attempts,
+                    response,
+                    error,
+                )
 
     async def process(self, run_id: UUID, tenant_id: UUID, token: UUID) -> None:
         heartbeat = asyncio.create_task(self._heartbeat_loop(tenant_id, run_id, token))

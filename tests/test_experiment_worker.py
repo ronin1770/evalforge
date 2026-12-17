@@ -37,7 +37,9 @@ def test_retry_success_persists_success(monkeypatch):
 
     persisted = []
     monkeypatch.setattr("app.experiment_worker.execute_generation", generate)
-    monkeypatch.setattr(worker, "_persist", lambda *args: persisted.append(args))
+    monkeypatch.setattr(
+        worker, "_persist", lambda *args, **kwargs: persisted.append((args, kwargs))
+    )
     tenant, run, token = uuid4(), uuid4(), uuid4()
     item = SimpleNamespace(id=uuid4(), prompt="test", context=None)
     model = SimpleNamespace(
@@ -59,8 +61,8 @@ def test_retry_success_persists_success(monkeypatch):
     )
     assert calls == 2
     assert len(persisted) == 1
-    assert persisted[0][-2].response_text == "ok"
-    assert persisted[0][-1] is None
+    assert persisted[0][0][-2].response_text == "ok"
+    assert persisted[0][0][-1] is None
 
 
 def test_permanent_error_is_not_retried(monkeypatch):
@@ -80,7 +82,9 @@ def test_permanent_error_is_not_retried(monkeypatch):
 
     persisted = []
     monkeypatch.setattr("app.experiment_worker.execute_generation", generate)
-    monkeypatch.setattr(worker, "_persist", lambda *args: persisted.append(args))
+    monkeypatch.setattr(
+        worker, "_persist", lambda *args, **kwargs: persisted.append((args, kwargs))
+    )
     model = SimpleNamespace(
         id=uuid4(),
         provider_configuration_id=uuid4(),
@@ -100,8 +104,8 @@ def test_permanent_error_is_not_retried(monkeypatch):
         )
     )
     assert calls == 1
-    assert persisted[0][-3] == 1
-    assert persisted[0][-1].code == AdapterErrorCode.AUTHENTICATION_ERROR
+    assert persisted[0][0][-3] == 1
+    assert persisted[0][0][-1].code == AdapterErrorCode.AUTHENTICATION_ERROR
 
 
 def test_recovered_exhausted_attempts_make_no_provider_call(monkeypatch):
@@ -116,7 +120,9 @@ def test_recovered_exhausted_attempts_make_no_provider_call(monkeypatch):
         lambda *_: (_ for _ in ()).throw(AssertionError("called")),
     )
     persisted = []
-    monkeypatch.setattr(worker, "_persist", lambda *args: persisted.append(args))
+    monkeypatch.setattr(
+        worker, "_persist", lambda *args, **kwargs: persisted.append((args, kwargs))
+    )
     item = SimpleNamespace(id=uuid4(), prompt="test", context=None)
     model = SimpleNamespace(
         id=uuid4(),
@@ -135,5 +141,6 @@ def test_recovered_exhausted_attempts_make_no_provider_call(monkeypatch):
             datetime.now(timezone.utc) + timedelta(minutes=1),
         )
     )
-    assert persisted[0][-3] == 3
-    assert persisted[0][-1].code == AdapterErrorCode.UNKNOWN_ERROR
+    assert persisted[0][0][-3] == 3
+    assert persisted[0][0][-1].code == AdapterErrorCode.UNKNOWN_ERROR
+    assert persisted[0][1] == {"exhausted": True}

@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -15,7 +15,13 @@ from app.api.v1.authorization import (
     TenantAuthorization,
     require_permission,
 )
-from app.tenancy.experiment_runs import create_run, get_run, list_results, list_runs
+from app.tenancy.experiment_runs import (
+    create_run,
+    get_result,
+    get_run,
+    list_results,
+    list_runs,
+)
 from app.tenancy.permissions import Permission
 
 router = APIRouter(
@@ -121,9 +127,36 @@ async def results(
     session: DatabaseSession,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    dataset_item_id: UUID | None = None,
+    experiment_model_id: UUID | None = None,
+    status: Literal["completed", "failed"] | None = None,
 ) -> list[ResultResponse]:
     context = await access()
     rows = await asyncio.to_thread(
-        list_results, session, context, experiment_id, run_id, limit, offset
+        list_results,
+        session,
+        context,
+        experiment_id,
+        run_id,
+        limit,
+        offset,
+        dataset_item_id,
+        experiment_model_id,
+        status,
     )
     return [ResultResponse.model_validate(row, from_attributes=True) for row in rows]
+
+
+@router.get("/{run_id}/results/{result_id}", response_model=ResultResponse)
+async def result(
+    experiment_id: UUID,
+    run_id: UUID,
+    result_id: UUID,
+    access: Reader,
+    session: DatabaseSession,
+) -> ResultResponse:
+    context = await access()
+    row = await asyncio.to_thread(
+        get_result, session, context, experiment_id, run_id, result_id
+    )
+    return ResultResponse.model_validate(row, from_attributes=True)
