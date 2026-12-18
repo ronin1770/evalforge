@@ -17,3 +17,7 @@ Design follows `../docs/epic3/p3-01-experience-design.md` and `p3-01-wireframes.
 Next 16.5.3 supports React 19.3.1 and Node >=20.9. TypeScript 5.9.3 is the latest version compatible with both `eslint-config-next` 16.5.3 and `openapi-typescript` 7.13.0; TypeScript 7.1.2 is available but exceeds their peer ranges. Tailwind 4.3.5 uses its PostCSS plugin. Node 24 LTS is the local/CI runtime. No Docker is provided per the local-machine deployment decision. Table/chart/Zustand packages are deferred until used. Radix Dialog is the locally owned accessible drawer primitive. The lockfile pins transitive versions.
 
 The scripts select Next's supported webpack mode because the local Turbopack CSS worker cannot bind a port in this workspace. The config uses Next's JavaScript TypeScript compiler API because its default CLI path could not parse `tsc --showConfig` in this workspace. The production webpack build passes.
+
+# P3-04 evaluation demo
+
+Open `/demo/evaluation/item-1` for a fixture-backed, mock-only workspace. No evaluation requests or server writes occur. Drafts and demo submissions use localStorage keys `evalforge:evaluation:v1:<tenant>:<evaluator>:<assignment>:<item>` (each segment URI encoded). The first fixture is submitted, the second is a draft, and the remaining items are untouched. In development, use **Reset demo fixtures** at the bottom of the page to clear the current assignment's saved entries. Run `pnpm test`, `pnpm lint`, `pnpm typecheck`, and `pnpm build` from `frontend/`.
