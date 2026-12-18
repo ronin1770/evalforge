@@ -15,6 +15,19 @@ Evaluate, benchmark and compare AI-generated chat responses using structured hum
 
 > **Project status:** Early development. The architecture and roadmap below describe the intended implementation, not currently available functionality.
 
+## Run the frontend locally
+
+Install Node.js 24 and enable Corepack, then run from the repository root:
+
+```bash
+corepack enable
+cd frontend
+corepack pnpm install --frozen-lockfile
+corepack pnpm dev
+```
+
+Open [http://localhost:3000](http://localhost:3000). The public pages are placeholders; authenticated tenant workspaces remain blocked until the backend membership endpoint and server-managed session are integrated. See the [frontend README](frontend/README.md) for checks and architecture details.
+
 ## Overview
 
 EvalForge is an open-source AI evaluation harness focused on evaluating the quality, accuracy, reliability and consistency of large language model (LLM) responses.
