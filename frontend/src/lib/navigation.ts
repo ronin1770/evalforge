@@ -11,7 +11,7 @@ export const destinations: readonly Destination[] = [
   { label: 'Dashboard', slug: 'dashboard', roles: all },
   { label: 'My Evaluation Queue', slug: 'queue', roles: reviewers },
   { label: 'Evaluation History', slug: 'history', roles: reviewers },
-  { label: 'Rubrics', slug: 'rubrics', roles: managers },
+  { label: 'Rubrics', slug: 'rubrics', roles: all },
   { label: 'Assignments', slug: 'assignments', roles: managers },
   { label: 'Datasets', slug: 'datasets', roles: all },
   { label: 'Experiments', slug: 'experiments', roles: all },

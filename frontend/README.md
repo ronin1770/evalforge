@@ -21,3 +21,9 @@ The scripts select Next's supported webpack mode because the local Turbopack CSS
 # P3-04 evaluation demo
 
 Open `/demo/evaluation/item-1` for a fixture-backed, mock-only workspace. No evaluation requests or server writes occur. Drafts and demo submissions use localStorage keys `evalforge:evaluation:v1:<tenant>:<evaluator>:<assignment>:<item>` (each segment URI encoded). The first fixture is submitted, the second is a draft, and the remaining items are untouched. In development, use **Reset demo fixtures** at the bottom of the page to clear the current assignment's saved entries. Run `pnpm test`, `pnpm lint`, `pnpm typecheck`, and `pnpm build` from `frontend/`.
+
+## P3-05 rubric prototype
+
+Rubric management lives at `/t/<tenantId>/rubrics` within the authenticated tenant shell. All four verified roles can browse and preview. Owner and Admin can create, edit and publish local mock versions. Published versions are immutable; editing creates a single next draft. Rubric data uses the tenant-scoped `evalforge:rubrics:v1:<tenant>` localStorage key. Invalid stored data is left untouched and the UI enters a read-only fixture recovery state; unavailable storage keeps changes only in memory for the current session.
+
+The reusable `RubricScoringDefinition` in `src/lib/rubrics.ts` carries immutable version IDs, stable criterion IDs, weights and numeric or labeled scales. P3-04's demo and its `evalforge:evaluation:v1` draft keys are unchanged. Later integration must supply server-owned rubric CRUD and authorization, assignment version pinning, and an explicit adapter from published scoring definitions to evaluation controls and saved review records. The prototype has no multi-user synchronization or server persistence.
