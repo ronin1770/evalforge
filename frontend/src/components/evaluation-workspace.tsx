@@ -13,9 +13,10 @@ import {
   type Criterion,
   type CriterionValue,
   type EvaluationDraft,
+  type EvaluationAssignment,
 } from '@/lib/evaluation';
 import { Button } from '@/components/ui/button';
-const a = assignment;
+import { canSubmit, runs } from '@/lib/assignments';
 function Scoring({
   criterion,
   value,
@@ -83,7 +84,43 @@ function Scoring({
     </fieldset>
   );
 }
-export function EvaluationWorkspace({ itemId }: { itemId: string }) {
+export function EvaluationWorkspace({
+  itemId,
+  tenantId,
+  reviewerId,
+  runId,
+}: {
+  itemId: string;
+  tenantId?: string;
+  reviewerId?: string;
+  runId?: string;
+}) {
+  const fixtureRun =
+    tenantId && runId ? runs(tenantId).find((r) => r.id === runId) : undefined;
+  const a: EvaluationAssignment =
+    tenantId && reviewerId
+      ? {
+          ...assignment,
+          tenantId,
+          evaluatorId: reviewerId,
+          runId: fixtureRun?.id ?? assignment.runId,
+          id: fixtureRun?.id ?? assignment.id,
+          items:
+            fixtureRun && fixtureRun.id !== assignment.runId
+              ? fixtureRun.responses.map((r) => ({
+                  id: r.id,
+                  datasetItemId: r.id,
+                  prompt: r.preview,
+                  modelResponse: r.preview,
+                  responseStatus: r.eligible
+                    ? ('completed' as const)
+                    : ('failed' as const),
+                  provider: 'Demo provider',
+                  modelId: r.model,
+                }))
+              : assignment.items,
+        }
+      : assignment;
   const [drafts, setDrafts] = useState<Record<string, EvaluationDraft>>({});
   const [ready, setReady] = useState(false);
   const [warning, setWarning] = useState('');
@@ -107,7 +144,13 @@ export function EvaluationWorkspace({ itemId }: { itemId: string }) {
       const parsed = parseDraft(saved, a, item.id);
       if (saved !== null && !parsed)
         recovery = 'An incompatible saved evaluation was ignored.';
-      loaded[item.id] = parsed ?? demoSeed[item.id] ?? emptyDraft(item.id);
+      loaded[item.id] =
+        parsed ??
+        ((reviewerId && reviewerId !== 'demo-evaluator') ||
+        a.runId !== assignment.runId
+          ? undefined
+          : demoSeed[item.id]) ??
+        emptyDraft(item.id);
     }
     queueMicrotask(() => {
       setDrafts(loaded);
@@ -154,6 +197,13 @@ export function EvaluationWorkspace({ itemId }: { itemId: string }) {
     if (!Object.keys(found).length) setConfirm(true);
   }
   function finish() {
+    if (tenantId && reviewerId && !canSubmit(tenantId, itemId, reviewerId)) {
+      setWarning(
+        'Assignment ownership changed. This reviewer can no longer submit this response. Refresh your queue.',
+      );
+      setConfirm(false);
+      return;
+    }
     const now = new Date().toISOString();
     persist(
       { ...draft, status: 'submitted', updatedAt: now, submittedAt: now },
@@ -180,6 +230,18 @@ export function EvaluationWorkspace({ itemId }: { itemId: string }) {
     setNotice('Demo fixtures reset.');
     setErrors({});
   }
+  if (
+    ready &&
+    tenantId &&
+    reviewerId &&
+    !canSubmit(tenantId, itemId, reviewerId)
+  )
+    return (
+      <p role="alert" className="panel p-5">
+        This response is no longer assigned to you. Return to your evaluation
+        queue.
+      </p>
+    );
   return (
     <div className="min-h-screen bg-[var(--surface)] text-[var(--ink)]">
       <header className="border-b border-[var(--border)] bg-[var(--panel)] px-4 py-4">
