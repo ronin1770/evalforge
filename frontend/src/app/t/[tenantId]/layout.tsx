@@ -1,15 +1,34 @@
-import Link from 'next/link';
-export default function WorkspaceBoundary() {
+import { redirect } from 'next/navigation';
+import { getSession } from '@/lib/session';
+import { Shell } from '@/components/shell';
+import { tenantContext } from '@/lib/tenant';
+
+export default async function WorkspaceLayout({
+  children,
+  params,
+}: {
+  children: React.ReactNode;
+  params: Promise<{ tenantId: string }>;
+}) {
+  const { tenantId } = await params;
+  const session = await getSession();
+  if (session.status === 'unauthenticated') redirect('/login');
+  if (session.status !== 'authenticated')
+    return (
+      <main id="main" className="p-8" role="alert">
+        Workspace temporarily unavailable. Please try again.
+      </main>
+    );
+  const context = tenantContext(session.userId, session.memberships, tenantId);
+  if (!context)
+    return (
+      <main id="main" className="p-8" role="alert">
+        Workspace unavailable. Verified membership is required.
+      </main>
+    );
   return (
-    <main id="main" className="mx-auto max-w-xl p-8">
-      <h1 className="text-2xl font-bold">Workspace unavailable</h1>
-      <p className="mt-4 panel p-5" role="status">
-        Authenticated tenant navigation is disabled until server-managed
-        sessions and verified memberships are integrated.
-      </p>
-      <Link href="/login" className="mt-5 inline-block underline">
-        Sign in placeholder
-      </Link>
-    </main>
+    <Shell context={context} section="dashboard">
+      {children}
+    </Shell>
   );
 }

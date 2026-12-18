@@ -1,4 +1,6 @@
 import type { MembershipsResponse } from './tenant';
+import { cookies } from 'next/headers';
+import { internalApiOrigin } from './api';
 export type SessionState =
   | { status: 'unknown' }
   | {
@@ -7,9 +9,30 @@ export type SessionState =
       memberships: MembershipsResponse;
     }
   | { status: 'unauthenticated' };
-// Future BFF adapter: FastAPI login/refresh/logout return JSON tokens. Store both server-side,
-// keyed by an opaque HttpOnly Secure SameSite cookie. Validate origin/CSRF on mutations.
-// No session implementation or implicit authenticated fallback is provided in P3-02.
+// Browser sessions use an opaque HttpOnly cookie and server-side refresh records.
 export async function getSession(): Promise<SessionState> {
-  return { status: 'unknown' };
+  const cookie = (await cookies()).toString();
+  if (!cookie.includes('__Host-evalforge_session='))
+    return { status: 'unauthenticated' };
+  try {
+    const response = await fetch(
+      `${internalApiOrigin()}/api/v1/auth/web/me/tenants`,
+      {
+        headers: { cookie },
+        cache: 'no-store',
+      },
+    );
+    if (response.status === 401) return { status: 'unauthenticated' };
+    if (!response.ok) return { status: 'unknown' };
+    const data = (await response.json()) as MembershipsResponse & {
+      user_id: string;
+    };
+    return {
+      status: 'authenticated',
+      userId: data.user_id,
+      memberships: { items: data.items },
+    };
+  } catch {
+    return { status: 'unknown' };
+  }
 }

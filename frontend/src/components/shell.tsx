@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { Menu, X, Moon, Sun } from 'lucide-react';
 import Link from 'next/link';
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { destinationsFor } from '@/lib/navigation';
 import { roleLabel, type VerifiedContext } from '@/lib/tenant';
 export function Shell({
@@ -14,6 +15,7 @@ export function Shell({
   section: string;
   children: React.ReactNode;
 }) {
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [dark, setDark] = useState(false);
   if (!context)
@@ -79,7 +81,20 @@ export function Shell({
         >
           {dark ? <Sun /> : <Moon />}
         </button>
-        <span className="hidden text-sm sm:inline">Account</span>
+        <button
+          className="rounded px-3 py-2 text-sm underline"
+          onClick={async () => {
+            await fetch('/api/auth/logout', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: '{}',
+            });
+            router.replace('/login');
+            router.refresh();
+          }}
+        >
+          Sign out
+        </button>
       </header>
       <div className="mx-auto flex max-w-7xl">
         <aside className="hidden w-64 shrink-0 border-r border-[var(--border)] p-5 md:block">

@@ -15,10 +15,12 @@ from app.db.models.epic2 import (
     ProviderConfiguration,
 )
 from app.db.models.membership import Membership
+from app.db.models.password_reset_token import PasswordResetToken
 from app.db.models.refresh_token import RefreshToken
 from app.db.models.role import Role
 from app.db.models.tenant import Tenant
 from app.db.models.user import User
+from app.db.models.web_session import WebSession
 
 ALL_MODELS = (
     AuditLog,
@@ -38,6 +40,8 @@ ALL_MODELS = (
     ExperimentRunItem,
     ExperimentRunModel,
     ModelResponse,
+    PasswordResetToken,
+    WebSession,
 )
 
 __all__ = [
@@ -45,8 +49,10 @@ __all__ = [
     "AuditLog",
     "AuthRateLimit",
     "Membership",
+    "PasswordResetToken",
     "RefreshToken",
     "Role",
     "Tenant",
     "User",
+    "WebSession",
 ]

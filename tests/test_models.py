@@ -13,6 +13,8 @@ def test_all_domain_tables_are_registered() -> None:
         "auth_rate_limits",
         "memberships",
         "refresh_tokens",
+        "password_reset_tokens",
+        "web_sessions",
         "roles",
         "tenants",
         "users",

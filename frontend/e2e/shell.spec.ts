@@ -1,17 +1,18 @@
 import { test, expect } from '@playwright/test';
-test('public placeholders and blocked workspace', async ({ page }) => {
+test('public authentication pages and protected workspace', async ({
+  page,
+}) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'EvalForge' })).toBeVisible();
-  await page.getByRole('link', { name: 'Login placeholder' }).click();
+  await page.getByRole('link', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  await expect(page.getByLabel('Email address')).toBeVisible();
+  await page.getByRole('link', { name: 'Forgot password?' }).click();
   await expect(
-    page.getByText('Not implemented.', { exact: false }),
+    page.getByRole('heading', { name: 'Forgot password' }),
   ).toBeVisible();
   await page.goto('/t/arbitrary/dashboard');
-  await expect(
-    page.getByText('Authenticated tenant navigation is disabled', {
-      exact: false,
-    }),
-  ).toBeVisible();
+  await expect(page).toHaveURL(/\/login$/);
 });
 test('narrow viewport has no navigation overflow', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });

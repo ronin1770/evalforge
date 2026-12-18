@@ -17,7 +17,11 @@ from app.db.tenant_context import set_identity, set_tenant
 
 def test_every_tenant_owned_epic2_table_has_tenant_id():
     for model in ALL_MODELS[7:]:
-        if model.__tablename__ != "model_providers":
+        if model.__tablename__ not in {
+            "model_providers",
+            "password_reset_tokens",
+            "web_sessions",
+        }:
             assert model.__table__.c.tenant_id.nullable is False
 
 

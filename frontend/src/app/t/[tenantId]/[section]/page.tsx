@@ -1,3 +1,3 @@
 export default function BlockedSection() {
-  return null;
+  return <p>This workspace section is being prepared.</p>;
 }

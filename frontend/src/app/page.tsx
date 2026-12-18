@@ -4,15 +4,14 @@ export default function Home() {
     <main id="main" className="mx-auto max-w-3xl p-8">
       <h1 className="text-3xl font-bold">EvalForge</h1>
       <p className="mt-4 muted">
-        Frontend foundation. Authentication and tenant workspaces are awaiting
-        backend integration.
+        Sign in or create a workspace to get started.
       </p>
       <div className="mt-6 flex gap-4">
         <Link href="/login" className="underline">
-          Login placeholder
+          Sign in
         </Link>
         <Link href="/register" className="underline">
-          Register placeholder
+          Create account
         </Link>
       </div>
     </main>

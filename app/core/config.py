@@ -56,6 +56,15 @@ class Settings(BaseSettings):
     login_rate_limit_per_email_ip: int = 5
     refresh_rate_limit_per_ip: int = 30
     logout_rate_limit_per_ip: int = 30
+    recovery_rate_limit_per_ip: int = 10
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_from_address: str | None = None
+    smtp_use_tls: bool = True
+    password_reset_base_url: str | None = None
+    frontend_public_origin: str = "http://localhost:3000"
     trusted_proxy_ips: str = ""
 
     @field_validator("log_level")
