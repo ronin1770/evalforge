@@ -291,7 +291,15 @@ export function initialize(tenantId: string, verifiedUserId: string) {
   for (const itemId of ['item-1', 'item-2'])
     localStorage.setItem(
       storageKey(draftAssignment, itemId),
-      JSON.stringify(demoSeed[itemId]),
+      JSON.stringify(
+        itemId === 'item-1'
+          ? {
+              ...demoSeed[itemId],
+              reviewerId: verifiedUserId,
+              rubricVersionId: `${tenantId}-support-v1`,
+            }
+          : demoSeed[itemId],
+      ),
     );
   write(tenantId, state);
 }

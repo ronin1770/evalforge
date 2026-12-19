@@ -40,6 +40,9 @@ export type EvaluationDraft = {
   status: EvaluationStatus;
   updatedAt: string;
   submittedAt?: string;
+  reviewerId?: string;
+  rubricVersionId?: string;
+  criterionFeedback?: Record<string, string>;
 };
 export const assignment: EvaluationAssignment = {
   id: 'demo-assignment',
@@ -197,6 +200,13 @@ export function parseDraft(
       d.status === 'submitted' &&
       (typeof d.submittedAt !== 'string' ||
         Object.keys(errorsFor(a, d as EvaluationDraft)).length)
+    )
+      return null;
+    if (d.reviewerId !== undefined && d.reviewerId !== a.evaluatorId)
+      return null;
+    if (
+      d.rubricVersionId !== undefined &&
+      typeof d.rubricVersionId !== 'string'
     )
       return null;
     return d as EvaluationDraft;

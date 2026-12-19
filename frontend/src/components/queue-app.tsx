@@ -61,6 +61,10 @@ export function QueueApp({
       <header>
         <h1 className="text-2xl font-bold">My Evaluation Queue</h1>
         <p>Responses assigned to you in this workspace.</p>
+        <div className="mt-2 flex gap-4 underline">
+          <Link href={`/t/${encodeURIComponent(tenantId)}/human-evaluations`}>Overview</Link>
+          <Link href={`/t/${encodeURIComponent(tenantId)}/human-evaluations/history`}>Submission history</Link>
+        </div>
       </header>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {[

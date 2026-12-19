@@ -9,8 +9,13 @@ const reviewers: readonly Role[] = ['owner', 'admin', 'evaluator'];
 const managers: readonly Role[] = ['owner', 'admin'];
 export const destinations: readonly Destination[] = [
   { label: 'Dashboard', slug: 'dashboard', roles: all },
+  { label: 'Human Evaluations', slug: 'human-evaluations', roles: all },
   { label: 'My Evaluation Queue', slug: 'queue', roles: reviewers },
-  { label: 'Evaluation History', slug: 'history', roles: reviewers },
+  {
+    label: 'Evaluation History',
+    slug: 'human-evaluations/history',
+    roles: all,
+  },
   { label: 'Rubrics', slug: 'rubrics', roles: all },
   {
     label: 'Assignments',

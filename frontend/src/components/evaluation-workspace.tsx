@@ -18,6 +18,8 @@ import {
 import { Button } from '@/components/ui/button';
 import { canSubmit, runs, task } from '@/lib/assignments';
 import { fixtures as rubricFixtures } from '@/lib/rubrics';
+import { submissionDetail } from '@/lib/human-evaluations';
+import type { Role } from '@/lib/tenant';
 function Scoring({
   criterion,
   value,
@@ -91,16 +93,30 @@ export function EvaluationWorkspace({
   reviewerId,
   runId,
   assignmentId,
+  viewerId,
+  role,
+  readOnlySubmission = false,
 }: {
   itemId: string;
   tenantId?: string;
   reviewerId?: string;
   runId?: string;
   assignmentId?: string;
+  viewerId?: string;
+  role?: Role;
+  readOnlySubmission?: boolean;
 }) {
+  const submission =
+    readOnlySubmission && tenantId && viewerId && role && assignmentId
+      ? submissionDetail(tenantId, viewerId, role, assignmentId, itemId)
+      : undefined;
+  const effectiveReviewerId = submission?.entry.reviewerId ?? reviewerId;
   const assignedTask =
-    tenantId && reviewerId && assignmentId
-      ? task(tenantId, reviewerId, assignmentId, itemId)
+    typeof window !== 'undefined' &&
+    tenantId &&
+    effectiveReviewerId &&
+    assignmentId
+      ? task(tenantId, effectiveReviewerId, assignmentId, itemId)
       : undefined;
   const fixtureRun =
     tenantId && (assignedTask?.assignment.runId || runId)
@@ -109,13 +125,16 @@ export function EvaluationWorkspace({
         )
       : undefined;
   const a: EvaluationAssignment =
-    tenantId && reviewerId
+    tenantId && effectiveReviewerId
       ? {
           ...assignment,
           tenantId,
-          evaluatorId: reviewerId,
+          evaluatorId: effectiveReviewerId,
           runId: fixtureRun?.id ?? assignment.runId,
-          id: fixtureRun?.id ?? assignment.id,
+          id:
+            fixtureRun?.id === assignment.runId
+              ? assignment.id
+              : (fixtureRun?.id ?? assignment.id),
           items:
             fixtureRun && fixtureRun.id !== assignment.runId
               ? fixtureRun.responses.map((r) => ({
@@ -143,7 +162,9 @@ export function EvaluationWorkspace({
   const item = a.items[index];
   const draft = drafts[itemId] ?? emptyDraft(itemId);
   const readOnly =
-    draft.status === 'submitted' || assignedTask?.status === 'completed';
+    readOnlySubmission ||
+    draft.status === 'submitted' ||
+    assignedTask?.status === 'completed';
   useEffect(() => {
     const loaded: Record<string, EvaluationDraft> = {};
     let recovery = '';
@@ -163,6 +184,9 @@ export function EvaluationWorkspace({
         corrupt.push(item.id);
       }
       loaded[item.id] =
+        (readOnlySubmission && item.id === itemId
+          ? submission?.draft
+          : undefined) ??
         parsed ??
         ((reviewerId &&
           reviewerId !== 'demo-evaluator' &&
@@ -181,16 +205,16 @@ export function EvaluationWorkspace({
     });
   }, []);
   function persist(next: EvaluationDraft, message: string) {
-    setDrafts((current) => ({ ...current, [next.itemId]: next }));
     try {
       localStorage.setItem(storageKey(a, next.itemId), JSON.stringify(next));
+      setDrafts((current) => ({ ...current, [next.itemId]: next }));
       window.dispatchEvent(new Event('evalforge-evaluation-change'));
       setNotice(message);
     } catch {
       setWarning(
-        'Browser storage is unavailable. Changes last only for this session.',
+        'Browser storage is unavailable. Evaluation was not submitted.',
       );
-      setNotice('Saved for this session only.');
+      setNotice('Save failed. Please retry.');
     }
   }
   function update(changes: Partial<EvaluationDraft>) {
@@ -232,9 +256,26 @@ export function EvaluationWorkspace({
       setConfirm(false);
       return;
     }
+    const rubricVersionId = tenantId
+      ? runs(tenantId).find((r) => r.id === a.runId)?.rubricVersionId
+      : undefined;
+    if (tenantId && (!effectiveReviewerId || !rubricVersionId)) {
+      setWarning(
+        'Submission details are incomplete. Evaluation was not submitted.',
+      );
+      setConfirm(false);
+      return;
+    }
     const now = new Date().toISOString();
     persist(
-      { ...draft, status: 'submitted', updatedAt: now, submittedAt: now },
+      {
+        ...draft,
+        status: 'submitted',
+        updatedAt: now,
+        submittedAt: now,
+        reviewerId: effectiveReviewerId,
+        rubricVersionId,
+      },
       'Demo evaluation submitted in this browser. Not submitted to server.',
     );
     setConfirm(false);
@@ -258,6 +299,12 @@ export function EvaluationWorkspace({
     setNotice('Demo fixtures reset.');
     setErrors({});
   }
+  if (ready && readOnlySubmission && !submission)
+    return (
+      <p role="alert" className="panel p-5">
+        Submission details are unavailable.
+      </p>
+    );
   if (ready && tenantId && reviewerId && (!assignmentId || !assignedTask))
     return (
       <p role="alert" className="panel p-5">
@@ -297,20 +344,30 @@ export function EvaluationWorkspace({
         {tenantId && (
           <p className="muted text-sm">
             Rubric:{' '}
-            {rubricFixtures(tenantId).versions.find(
-              (v) =>
-                v.rubricId === `${tenantId}-support` &&
-                v.status === 'published',
-            )?.name ?? 'Unavailable'}{' '}
-            · v1
+            {submission?.rubricName ??
+              rubricFixtures(tenantId).versions.find(
+                (v) =>
+                  v.id ===
+                    (submission?.draft.rubricVersionId ??
+                      runs(tenantId).find((r) => r.id === a.runId)
+                        ?.rubricVersionId) && v.status === 'published',
+              )?.name ??
+              'Unavailable'}{' '}
+            · v{submission?.rubricVersion ?? 1}
+          </p>
+        )}
+        {submission && (
+          <p className="muted text-sm">
+            Reviewer: {submission.entry.reviewerId} · Submitted:{' '}
+            {submission.draft.submittedAt}
           </p>
         )}
         {tenantId && (
           <Link
-            href={`/t/${encodeURIComponent(tenantId)}/queue`}
+            href={readOnlySubmission ? `/t/${encodeURIComponent(tenantId)}/human-evaluations/history` : `/t/${encodeURIComponent(tenantId)}/queue`}
             className="underline"
           >
-            Back to queue
+            {readOnlySubmission ? 'Back to history' : 'Back to queue'}
           </Link>
         )}
         {!ready ? (
@@ -356,7 +413,7 @@ export function EvaluationWorkspace({
                 {warning}
               </p>
             )}
-            {corruptItems.includes(itemId) && (
+            {!readOnly && corruptItems.includes(itemId) && (
               <button
                 className="mt-3 rounded border px-3 py-2"
                 onClick={() => {
@@ -518,18 +575,22 @@ export function EvaluationWorkspace({
                   Next
                 </Link>
               )}
-              <Button
-                disabled={readOnly || corruptItems.includes(itemId)}
-                onClick={save}
-              >
-                Save draft
-              </Button>
-              <Button
-                disabled={readOnly || corruptItems.includes(itemId)}
-                onClick={submit}
-              >
-                Submit evaluation
-              </Button>
+              {!readOnly && (
+                <Button
+                  disabled={readOnly || corruptItems.includes(itemId)}
+                  onClick={save}
+                >
+                  Save draft
+                </Button>
+              )}
+              {!readOnly && (
+                <Button
+                  disabled={readOnly || corruptItems.includes(itemId)}
+                  onClick={submit}
+                >
+                  Submit evaluation
+                </Button>
+              )}
             </div>
             <Dialog.Root open={confirm} onOpenChange={setConfirm}>
               <Dialog.Portal>
@@ -553,7 +614,7 @@ export function EvaluationWorkspace({
             </Dialog.Root>
           </>
         )}
-        {process.env.NODE_ENV === 'development' && (
+        {process.env.NODE_ENV === 'development' && !readOnly && (
           <button
             type="button"
             className="muted mt-8 text-sm underline"
