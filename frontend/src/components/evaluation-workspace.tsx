@@ -20,6 +20,11 @@ import { canSubmit, runs, task } from '@/lib/assignments';
 import { fixtures as rubricFixtures } from '@/lib/rubrics';
 import { submissionDetail } from '@/lib/human-evaluations';
 import type { Role } from '@/lib/tenant';
+import {
+  blindResponse,
+  presentationOrder,
+  responseLabel,
+} from '@/lib/blind-review';
 function Scoring({
   criterion,
   value,
@@ -124,7 +129,7 @@ export function EvaluationWorkspace({
           (r) => r.id === (assignedTask?.assignment.runId || runId),
         )
       : undefined;
-  const a: EvaluationAssignment =
+  const rawAssignment: EvaluationAssignment =
     tenantId && effectiveReviewerId
       ? {
           ...assignment,
@@ -151,6 +156,28 @@ export function EvaluationWorkspace({
               : assignment.items,
         }
       : assignment;
+  const order = assignedTask
+    ? presentationOrder(assignedTask.assignment)
+    : rawAssignment.items.map((item) => item.id);
+  const staleOrder = order.some(
+    (id) => !rawAssignment.items.some((item) => item.id === id),
+  );
+  const a: EvaluationAssignment = {
+    ...rawAssignment,
+    items: order.flatMap((id, index) => {
+      const source = rawAssignment.items.find((item) => item.id === id);
+      return source
+        ? [
+            blindResponse(
+              source,
+              assignedTask
+                ? responseLabel(assignedTask.assignment, id)
+                : `Response ${String.fromCharCode(65 + index)}`,
+            ),
+          ]
+        : [];
+    }),
+  };
   const [drafts, setDrafts] = useState<Record<string, EvaluationDraft>>({});
   const [ready, setReady] = useState(false);
   const [warning, setWarning] = useState('');
@@ -299,6 +326,13 @@ export function EvaluationWorkspace({
     setNotice('Demo fixtures reset.');
     setErrors({});
   }
+  if (staleOrder)
+    return (
+      <p role="alert">
+        An assigned response is unavailable. Refresh your queue or ask a
+        workspace manager to repair this demo assignment.
+      </p>
+    );
   if (ready && readOnlySubmission && !submission)
     return (
       <p role="alert" className="panel p-5">
@@ -364,7 +398,11 @@ export function EvaluationWorkspace({
         )}
         {tenantId && (
           <Link
-            href={readOnlySubmission ? `/t/${encodeURIComponent(tenantId)}/human-evaluations/history` : `/t/${encodeURIComponent(tenantId)}/queue`}
+            href={
+              readOnlySubmission
+                ? `/t/${encodeURIComponent(tenantId)}/human-evaluations/history`
+                : `/t/${encodeURIComponent(tenantId)}/queue`
+            }
             className="underline"
           >
             {readOnlySubmission ? 'Back to history' : 'Back to queue'}
@@ -389,7 +427,8 @@ export function EvaluationWorkspace({
           <>
             <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
               <p>
-                Item {index + 1} of {a.items.length} · {item.datasetItemId}
+                {'label' in item ? String(item.label) : `Response ${index + 1}`}{' '}
+                · {index + 1} of {a.items.length}
               </p>
               <span className="rounded-full border border-[var(--border)] px-3 py-1 text-sm">
                 {draft.status.replace('_', ' ')}
@@ -471,11 +510,10 @@ export function EvaluationWorkspace({
                   </p>
                 </section>
                 <section className="panel p-5">
-                  <h2 className="text-lg font-bold">Model response</h2>
-                  <p className="muted text-sm">
-                    Status: {item.responseStatus} · {item.provider} /{' '}
-                    {item.modelId}
-                  </p>
+                  <h2 className="text-lg font-bold">
+                    {'label' in item ? String(item.label) : 'Response'}
+                  </h2>
+                  <p className="muted text-sm">Status: {item.responseStatus}</p>
                   <p className="mt-3 whitespace-pre-wrap break-words">
                     {item.modelResponse || 'No response text available.'}
                   </p>
@@ -485,12 +523,6 @@ export function EvaluationWorkspace({
                       assessed from the available information.
                     </p>
                   )}
-                  <p className="muted mt-4 text-sm">
-                    Latency: {item.metadata?.latencyMs ?? 'Not provided'}
-                    {item.metadata?.latencyMs != null && ' ms'} · Input tokens:{' '}
-                    {item.metadata?.inputTokens ?? 'Not provided'} · Output
-                    tokens: {item.metadata?.outputTokens ?? 'Not provided'}
-                  </p>
                 </section>
               </div>
               <div className="min-w-0 space-y-4">

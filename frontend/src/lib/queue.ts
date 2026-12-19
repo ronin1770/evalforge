@@ -1,3 +1,4 @@
+import { responseLabel } from './blind-review';
 import {
   queue,
   runs,
@@ -90,7 +91,7 @@ export function selectTasks(
     .filter(
       (item) =>
         (filter === 'all' || item.status === filter) &&
-        `${item.entry.responseId} ${item.runName} ${item.datasetName}`
+        `${responseLabel(item.assignment, item.entry.responseId)} ${item.runName} ${item.datasetName}`
           .toLowerCase()
           .includes(q),
     )
@@ -99,7 +100,8 @@ export function selectTasks(
         rank[a.status] - rank[b.status] ||
         b.updatedAt.localeCompare(a.updatedAt) ||
         a.assignment.id.localeCompare(b.assignment.id) ||
-        a.entry.responseId.localeCompare(b.entry.responseId),
+        a.assignment.presentationOrder!.indexOf(a.entry.responseId) -
+          b.assignment.presentationOrder!.indexOf(b.entry.responseId),
     );
   const pages = Math.max(1, Math.ceil(filtered.length / 10));
   const currentPage = Math.min(Math.max(page, 1), pages);

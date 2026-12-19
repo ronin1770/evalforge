@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { initialize, key, type Status } from '@/lib/assignments';
 import { queueTasks, selectTasks, type QueueTask } from '@/lib/queue';
 import type { Role } from '@/lib/tenant';
+import { responseLabel } from '@/lib/blind-review';
 
 export function QueueApp({
   tenantId,
@@ -62,8 +63,14 @@ export function QueueApp({
         <h1 className="text-2xl font-bold">My Evaluation Queue</h1>
         <p>Responses assigned to you in this workspace.</p>
         <div className="mt-2 flex gap-4 underline">
-          <Link href={`/t/${encodeURIComponent(tenantId)}/human-evaluations`}>Overview</Link>
-          <Link href={`/t/${encodeURIComponent(tenantId)}/human-evaluations/history`}>Submission history</Link>
+          <Link href={`/t/${encodeURIComponent(tenantId)}/human-evaluations`}>
+            Overview
+          </Link>
+          <Link
+            href={`/t/${encodeURIComponent(tenantId)}/human-evaluations/history`}
+          >
+            Submission history
+          </Link>
         </div>
       </header>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -148,7 +155,9 @@ export function QueueApp({
                 key={`${t.assignment.id}-${t.entry.responseId}`}
               >
                 <div>
-                  <strong>{t.entry.responseId}</strong>
+                  <strong>
+                    {responseLabel(t.assignment, t.entry.responseId)}
+                  </strong>
                   <p>
                     {t.runName} · {t.datasetName}
                   </p>

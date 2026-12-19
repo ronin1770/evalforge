@@ -14,8 +14,8 @@ export type EvaluationItem = {
   referenceResponse?: string | null;
   modelResponse: string;
   responseStatus: 'completed' | 'failed' | 'blocked';
-  provider: string;
-  modelId: string;
+  provider?: string;
+  modelId?: string;
   metadata?: {
     latencyMs?: number;
     inputTokens?: number;

@@ -9,6 +9,7 @@ import {
   type Submission,
 } from '@/lib/human-evaluations';
 import type { Role } from '@/lib/tenant';
+import { responseLabel } from '@/lib/blind-review';
 
 export function HumanEvaluationsApp({
   tenantId,
@@ -232,7 +233,7 @@ export function HumanEvaluationsApp({
                           className="underline"
                           href={`/t/${encodeURIComponent(tenantId)}/evaluation/${encodeURIComponent(s.entry.responseId)}?assignmentId=${encodeURIComponent(s.assignment.id)}&mode=submission`}
                         >
-                          {s.entry.responseId}
+                          {responseLabel(s.assignment, s.entry.responseId)}
                         </Link>
                       </td>
                       <td>{s.runName}</td>

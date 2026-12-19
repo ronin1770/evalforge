@@ -4,6 +4,7 @@ import {
   parseDraft,
   storageKey,
 } from './evaluation';
+import { presentationOrder } from './blind-review';
 
 export type Status = 'pending' | 'in_progress' | 'completed';
 export type Reviewer = {
@@ -44,6 +45,7 @@ export type Event = {
 };
 export type Assignment = {
   id: string;
+  presentationOrder?: string[];
   tenantId: string;
   runId: string;
   reviewerId: string;
@@ -93,7 +95,7 @@ export const runs = (tenantId: string): Run[] => [
     responses: evaluation.items.map((item) => ({
       id: item.id,
       runId: evaluation.runId,
-      model: item.modelId,
+      model: item.modelId ?? '',
       preview: item.prompt,
       eligible: item.responseStatus === 'completed',
     })),
@@ -301,7 +303,7 @@ export function initialize(tenantId: string, verifiedUserId: string) {
           : demoSeed[itemId],
       ),
     );
-  write(tenantId, state);
+  write(tenantId, normalizeState(state, tenantId));
 }
 export class RepositoryError extends Error {}
 export function status(a: Assignment): Status {
@@ -320,7 +322,7 @@ export function read(tenantId: string): State {
       'Browser storage is unavailable. Enable storage and retry.',
     );
   }
-  if (!raw) return seed(tenantId);
+  if (!raw) return normalizeState(seed(tenantId), tenantId);
   try {
     const state = JSON.parse(raw) as State;
     if (
@@ -332,12 +334,34 @@ export function read(tenantId: string): State {
       )
     )
       throw new Error();
-    return state;
+    return normalizeState(state, tenantId);
   } catch {
     throw new RepositoryError(
       'Saved assignment data is corrupt. Clear this tenant’s demo data to recover.',
     );
   }
+}
+function normalizeState(state: State, tenantId: string): State {
+  let changed = false;
+  const assignments = state.assignments.map((a) => {
+    if (a.presentationOrder) {
+      presentationOrder(a);
+      return a;
+    }
+    changed = true;
+    return {
+      ...a,
+      presentationOrder: a.entries.map((entry) => entry.responseId),
+    };
+  });
+  if (!changed) return state;
+  const normalized = { ...state, assignments };
+  try {
+    localStorage.setItem(key(tenantId), JSON.stringify(normalized));
+  } catch {
+    /* read-only storage */
+  }
+  return normalized;
 }
 function write(tenantId: string, state: State) {
   try {
@@ -442,6 +466,7 @@ export function create(
   const id = `assignment-${crypto.randomUUID()}`;
   const assignment: Assignment = {
     id,
+    presentationOrder: [...responseIds],
     tenantId,
     runId,
     reviewerId,
