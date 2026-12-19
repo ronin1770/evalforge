@@ -20,7 +20,13 @@ export type Response = {
   preview: string;
   eligible: boolean;
 };
-export type Run = { id: string; name: string; responses: Response[] };
+export type Run = {
+  id: string;
+  name: string;
+  datasetName: string;
+  rubricVersionId: string;
+  responses: Response[];
+};
 export type Entry = {
   responseId: string;
   reviewerId: string;
@@ -82,6 +88,8 @@ export const runs = (tenantId: string): Run[] => [
   {
     id: evaluation.runId,
     name: 'Answer quality',
+    datasetName: evaluation.datasetName,
+    rubricVersionId: `${tenantId}-support-v1`,
     responses: evaluation.items.map((item) => ({
       id: item.id,
       runId: evaluation.runId,
@@ -93,6 +101,8 @@ export const runs = (tenantId: string): Run[] => [
   {
     id: `${tenantId}-run-02`,
     name: 'Response comparison',
+    datasetName: 'Response comparison dataset',
+    rubricVersionId: `${tenantId}-support-v1`,
     responses: [
       {
         id: `${tenantId}-response-1`,
@@ -124,8 +134,21 @@ export const runs = (tenantId: string): Run[] => [
       },
     ],
   },
+  {
+    id: `${tenantId}-run-03`,
+    name: 'Support response review',
+    datasetName: 'Support review dataset',
+    rubricVersionId: `${tenantId}-support-v1`,
+    responses: Array.from({ length: 12 }, (_, i) => ({
+      id: `${tenantId}-review-${String(i + 1).padStart(2, '0')}`,
+      runId: `${tenantId}-run-03`,
+      model: 'demo-model',
+      preview: `Review support response ${i + 1}.`,
+      eligible: true,
+    })),
+  },
 ];
-const seed = (tenantId: string): State => ({
+const seed = (tenantId: string, currentUserId = 'demo-evaluator'): State => ({
   version: 1,
   revision: 0,
   assignments: [
@@ -133,19 +156,19 @@ const seed = (tenantId: string): State => ({
       id: 'seed-assignment',
       tenantId,
       runId: evaluation.runId,
-      reviewerId: 'demo-evaluator',
+      reviewerId: currentUserId,
       createdAt: stamp,
       updatedAt: stamp,
       entries: [
         {
           responseId: 'item-1',
-          reviewerId: 'demo-evaluator',
+          reviewerId: currentUserId,
           status: 'completed',
           completedAt: stamp,
         },
         {
           responseId: 'item-2',
-          reviewerId: 'demo-evaluator',
+          reviewerId: currentUserId,
           status: 'in_progress',
         },
       ],
@@ -154,7 +177,7 @@ const seed = (tenantId: string): State => ({
           id: 'seed-event',
           type: 'created',
           actorId: 'demo-admin',
-          toReviewerId: 'demo-evaluator',
+          toReviewerId: currentUserId,
           responseIds: ['item-1', 'item-2'],
           timestamp: stamp,
         },
@@ -224,6 +247,54 @@ const seed = (tenantId: string): State => ({
 });
 export const key = (tenantId: string) =>
   `evalforge:assignments:v1:${encodeURIComponent(tenantId)}`;
+export function initialize(tenantId: string, verifiedUserId: string) {
+  if (!verifiedUserId) return;
+  if (localStorage.getItem(key(tenantId)) !== null) return;
+  const state = seed(tenantId, verifiedUserId);
+  const runId = `${tenantId}-run-03`;
+  state.assignments.push(
+    ...Array.from({ length: 12 }, (_, i): Assignment => {
+      const responseId = `${tenantId}-review-${String(i + 1).padStart(2, '0')}`;
+      const reviewerId = i < 11 ? verifiedUserId : 'reviewer-2';
+      return {
+        id: `${tenantId}-seed-${i + 1}`,
+        tenantId,
+        runId,
+        reviewerId,
+        createdAt: stamp,
+        updatedAt: stamp,
+        entries: [
+          {
+            responseId,
+            reviewerId,
+            status: i === 0 ? 'in_progress' : 'pending',
+          },
+        ],
+        events: [
+          {
+            id: `${tenantId}-event-${i + 1}`,
+            type: 'created',
+            actorId: 'demo-admin',
+            toReviewerId: reviewerId,
+            responseIds: [responseId],
+            timestamp: stamp,
+          },
+        ],
+      };
+    }),
+  );
+  const draftAssignment = {
+    ...evaluation,
+    tenantId,
+    evaluatorId: verifiedUserId,
+  };
+  for (const itemId of ['item-1', 'item-2'])
+    localStorage.setItem(
+      storageKey(draftAssignment, itemId),
+      JSON.stringify(demoSeed[itemId]),
+    );
+  write(tenantId, state);
+}
 export class RepositoryError extends Error {}
 export function status(a: Assignment): Status {
   if (a.entries.every((e) => e.status === 'completed')) return 'completed';
@@ -307,7 +378,7 @@ export function currentStatus(
     ? 'completed'
     : draft?.status === 'draft'
       ? 'in_progress'
-      : 'pending';
+      : e.status;
 }
 export const queue = (tenantId: string, reviewerId: string) =>
   list(tenantId).flatMap((a) =>
@@ -318,6 +389,16 @@ export const queue = (tenantId: string, reviewerId: string) =>
         entry: e,
         status: currentStatus(tenantId, a, e),
       })),
+  );
+export const task = (
+  tenantId: string,
+  reviewerId: string,
+  assignmentId: string,
+  responseId: string,
+) =>
+  queue(tenantId, reviewerId).find(
+    ({ assignment, entry }) =>
+      assignment.id === assignmentId && entry.responseId === responseId,
   );
 export function create(
   tenantId: string,

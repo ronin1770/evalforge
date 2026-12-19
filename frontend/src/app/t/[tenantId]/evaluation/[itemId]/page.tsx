@@ -6,10 +6,10 @@ export default async function Page({
   searchParams,
 }: {
   params: Promise<{ tenantId: string; itemId: string }>;
-  searchParams: Promise<{ runId?: string }>;
+  searchParams: Promise<{ runId?: string; assignmentId?: string }>;
 }) {
   const { tenantId, itemId } = await params;
-  const { runId } = await searchParams;
+  const { runId, assignmentId } = await searchParams;
   const session = await getSession();
   if (session.status !== 'authenticated')
     return <p role="alert">Workspace unavailable.</p>;
@@ -22,6 +22,7 @@ export default async function Page({
       tenantId={tenantId}
       reviewerId={context.userId}
       runId={runId}
+      assignmentId={assignmentId}
     />
   );
 }

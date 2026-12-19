@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import type { Role } from '@/lib/tenant';
 import {
   completed,
+  initialize,
   create,
   currentStatus,
   key,
@@ -48,6 +49,7 @@ export function AssignmentsApp({
   const [dialogOpen, setDialogOpen] = useState(false);
   function refresh() {
     try {
+      initialize(tenantId, userId);
       setRows(list(tenantId));
       setError('');
     } catch (e) {

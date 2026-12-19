@@ -16,7 +16,8 @@ import {
   type EvaluationAssignment,
 } from '@/lib/evaluation';
 import { Button } from '@/components/ui/button';
-import { canSubmit, runs } from '@/lib/assignments';
+import { canSubmit, runs, task } from '@/lib/assignments';
+import { fixtures as rubricFixtures } from '@/lib/rubrics';
 function Scoring({
   criterion,
   value,
@@ -89,14 +90,24 @@ export function EvaluationWorkspace({
   tenantId,
   reviewerId,
   runId,
+  assignmentId,
 }: {
   itemId: string;
   tenantId?: string;
   reviewerId?: string;
   runId?: string;
+  assignmentId?: string;
 }) {
+  const assignedTask =
+    tenantId && reviewerId && assignmentId
+      ? task(tenantId, reviewerId, assignmentId, itemId)
+      : undefined;
   const fixtureRun =
-    tenantId && runId ? runs(tenantId).find((r) => r.id === runId) : undefined;
+    tenantId && (assignedTask?.assignment.runId || runId)
+      ? runs(tenantId).find(
+          (r) => r.id === (assignedTask?.assignment.runId || runId),
+        )
+      : undefined;
   const a: EvaluationAssignment =
     tenantId && reviewerId
       ? {
@@ -127,12 +138,16 @@ export function EvaluationWorkspace({
   const [notice, setNotice] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [confirm, setConfirm] = useState(false);
+  const [corruptItems, setCorruptItems] = useState<string[]>([]);
   const index = a.items.findIndex((item) => item.id === itemId);
   const item = a.items[index];
   const draft = drafts[itemId] ?? emptyDraft(itemId);
+  const readOnly =
+    draft.status === 'submitted' || assignedTask?.status === 'completed';
   useEffect(() => {
     const loaded: Record<string, EvaluationDraft> = {};
     let recovery = '';
+    const corrupt: string[] = [];
     for (const item of a.items) {
       let saved: string | null = null;
       try {
@@ -142,12 +157,18 @@ export function EvaluationWorkspace({
           'Browser storage is unavailable. Changes last only for this session.';
       }
       const parsed = parseDraft(saved, a, item.id);
-      if (saved !== null && !parsed)
-        recovery = 'An incompatible saved evaluation was ignored.';
+      if (saved !== null && !parsed) {
+        recovery =
+          'Saved work could not be loaded. Start Fresh will delete it after confirmation.';
+        corrupt.push(item.id);
+      }
       loaded[item.id] =
         parsed ??
-        ((reviewerId && reviewerId !== 'demo-evaluator') ||
-        a.runId !== assignment.runId
+        ((reviewerId &&
+          reviewerId !== 'demo-evaluator' &&
+          assignedTask?.status !== 'completed') ||
+        a.runId !== assignment.runId ||
+        saved !== null
           ? undefined
           : demoSeed[item.id]) ??
         emptyDraft(item.id);
@@ -155,6 +176,7 @@ export function EvaluationWorkspace({
     queueMicrotask(() => {
       setDrafts(loaded);
       setWarning(recovery);
+      setCorruptItems(corrupt);
       setReady(true);
     });
   }, []);
@@ -162,6 +184,7 @@ export function EvaluationWorkspace({
     setDrafts((current) => ({ ...current, [next.itemId]: next }));
     try {
       localStorage.setItem(storageKey(a, next.itemId), JSON.stringify(next));
+      window.dispatchEvent(new Event('evalforge-evaluation-change'));
       setNotice(message);
     } catch {
       setWarning(
@@ -171,7 +194,7 @@ export function EvaluationWorkspace({
     }
   }
   function update(changes: Partial<EvaluationDraft>) {
-    if (draft.status === 'submitted') return;
+    if (readOnly || corruptItems.includes(itemId)) return;
     const next = {
       ...draft,
       ...changes,
@@ -182,7 +205,7 @@ export function EvaluationWorkspace({
     setNotice('Unsaved changes');
   }
   function save() {
-    if (draft.status !== 'submitted')
+    if (!readOnly && !corruptItems.includes(itemId))
       persist(
         { ...draft, status: 'draft', updatedAt: new Date().toISOString() },
         'Draft saved in this browser.',
@@ -192,12 +215,17 @@ export function EvaluationWorkspace({
     if (notice === 'Unsaved changes' && draft.status !== 'submitted') save();
   }
   function submit() {
+    if (readOnly || corruptItems.includes(itemId)) return;
     const found = errorsFor(a, draft);
     setErrors(found);
     if (!Object.keys(found).length) setConfirm(true);
   }
   function finish() {
-    if (tenantId && reviewerId && !canSubmit(tenantId, itemId, reviewerId)) {
+    if (
+      tenantId &&
+      reviewerId &&
+      (!assignedTask || !canSubmit(tenantId, itemId, reviewerId))
+    ) {
       setWarning(
         'Assignment ownership changed. This reviewer can no longer submit this response. Refresh your queue.',
       );
@@ -230,16 +258,17 @@ export function EvaluationWorkspace({
     setNotice('Demo fixtures reset.');
     setErrors({});
   }
-  if (
-    ready &&
-    tenantId &&
-    reviewerId &&
-    !canSubmit(tenantId, itemId, reviewerId)
-  )
+  if (ready && tenantId && reviewerId && (!assignmentId || !assignedTask))
     return (
       <p role="alert" className="panel p-5">
-        This response is no longer assigned to you. Return to your evaluation
-        queue.
+        This response is unavailable to you.{' '}
+        <Link
+          href={`/t/${encodeURIComponent(tenantId)}/queue`}
+          className="underline"
+        >
+          Return to your evaluation queue
+        </Link>
+        .
       </p>
     );
   return (
@@ -265,6 +294,25 @@ export function EvaluationWorkspace({
         <p className="muted mt-2 text-sm">
           {a.datasetName} · {a.experimentName} · Run {a.runId}
         </p>
+        {tenantId && (
+          <p className="muted text-sm">
+            Rubric:{' '}
+            {rubricFixtures(tenantId).versions.find(
+              (v) =>
+                v.rubricId === `${tenantId}-support` &&
+                v.status === 'published',
+            )?.name ?? 'Unavailable'}{' '}
+            · v1
+          </p>
+        )}
+        {tenantId && (
+          <Link
+            href={`/t/${encodeURIComponent(tenantId)}/queue`}
+            className="underline"
+          >
+            Back to queue
+          </Link>
+        )}
         {!ready ? (
           <p role="status" className="panel mt-6 p-6">
             Loading demo evaluation…
@@ -308,12 +356,39 @@ export function EvaluationWorkspace({
                 {warning}
               </p>
             )}
+            {corruptItems.includes(itemId) && (
+              <button
+                className="mt-3 rounded border px-3 py-2"
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      'Delete the incompatible saved draft and start fresh?',
+                    )
+                  )
+                    return;
+                  localStorage.removeItem(storageKey(a, itemId));
+                  setDrafts((current) => ({
+                    ...current,
+                    [itemId]: emptyDraft(itemId),
+                  }));
+                  setCorruptItems((current) =>
+                    current.filter((id) => id !== itemId),
+                  );
+                  setWarning('');
+                  window.dispatchEvent(
+                    new Event('evalforge-evaluation-change'),
+                  );
+                }}
+              >
+                Start Fresh
+              </button>
+            )}
             {notice && (
               <p role="status" className="mt-3 text-sm">
                 {notice}
               </p>
             )}
-            {draft.status === 'submitted' && (
+            {readOnly && (
               <p className="mt-3 rounded-lg bg-blue-100 p-3 text-blue-950">
                 Demo / not submitted to server. Submitted{' '}
                 {draft.submittedAt
@@ -370,7 +445,7 @@ export function EvaluationWorkspace({
                         key={c.id}
                         criterion={c}
                         value={draft.scores[c.id]}
-                        disabled={draft.status === 'submitted'}
+                        disabled={readOnly || corruptItems.includes(itemId)}
                         error={errors[c.id]}
                         onChange={(value) => {
                           update({
@@ -390,7 +465,7 @@ export function EvaluationWorkspace({
                     id="feedback"
                     className="mt-2 min-h-32 w-full rounded-lg border border-[var(--border)] bg-[var(--panel)] p-3"
                     value={draft.feedback}
-                    disabled={draft.status === 'submitted'}
+                    disabled={readOnly || corruptItems.includes(itemId)}
                     aria-invalid={!!errors.feedback}
                     aria-describedby={
                       errors.feedback ? 'feedback-error' : undefined
@@ -413,34 +488,46 @@ export function EvaluationWorkspace({
               </div>
             </div>
             <div className="mt-6 flex flex-wrap gap-3 border-t border-[var(--border)] py-5">
-              <Link
-                onClick={navigate}
-                aria-disabled={index === 0}
-                tabIndex={index === 0 ? -1 : 0}
-                href={
-                  index > 0 ? `/demo/evaluation/${a.items[index - 1].id}` : '#'
-                }
-                className={`rounded-lg border px-4 py-2 ${index === 0 ? 'pointer-events-none opacity-50' : ''}`}
+              {!tenantId && (
+                <Link
+                  onClick={navigate}
+                  aria-disabled={index === 0}
+                  tabIndex={index === 0 ? -1 : 0}
+                  href={
+                    index > 0
+                      ? `/demo/evaluation/${a.items[index - 1].id}`
+                      : '#'
+                  }
+                  className={`rounded-lg border px-4 py-2 ${index === 0 ? 'pointer-events-none opacity-50' : ''}`}
+                >
+                  Previous
+                </Link>
+              )}
+              {!tenantId && (
+                <Link
+                  onClick={navigate}
+                  aria-disabled={index === a.items.length - 1}
+                  tabIndex={index === a.items.length - 1 ? -1 : 0}
+                  href={
+                    index < a.items.length - 1
+                      ? `/demo/evaluation/${a.items[index + 1].id}`
+                      : '#'
+                  }
+                  className={`rounded-lg border px-4 py-2 ${index === a.items.length - 1 ? 'pointer-events-none opacity-50' : ''}`}
+                >
+                  Next
+                </Link>
+              )}
+              <Button
+                disabled={readOnly || corruptItems.includes(itemId)}
+                onClick={save}
               >
-                Previous
-              </Link>
-              <Link
-                onClick={navigate}
-                aria-disabled={index === a.items.length - 1}
-                tabIndex={index === a.items.length - 1 ? -1 : 0}
-                href={
-                  index < a.items.length - 1
-                    ? `/demo/evaluation/${a.items[index + 1].id}`
-                    : '#'
-                }
-                className={`rounded-lg border px-4 py-2 ${index === a.items.length - 1 ? 'pointer-events-none opacity-50' : ''}`}
-              >
-                Next
-              </Link>
-              <Button disabled={draft.status === 'submitted'} onClick={save}>
                 Save draft
               </Button>
-              <Button disabled={draft.status === 'submitted'} onClick={submit}>
+              <Button
+                disabled={readOnly || corruptItems.includes(itemId)}
+                onClick={submit}
+              >
                 Submit evaluation
               </Button>
             </div>

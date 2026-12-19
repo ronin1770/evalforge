@@ -1,6 +1,6 @@
 import { getSession } from '@/lib/session';
 import { tenantContext } from '@/lib/tenant';
-import { AssignmentsApp } from '@/components/assignments-app';
+import { QueueApp } from '@/components/queue-app';
 export default async function Page({
   params,
 }: {
@@ -13,11 +13,10 @@ export default async function Page({
   const context = tenantContext(session.userId, session.memberships, tenantId);
   if (!context) return <p role="alert">Verified membership is required.</p>;
   return (
-    <AssignmentsApp
+    <QueueApp
       tenantId={tenantId}
       userId={context.userId}
       role={context.membership.role}
-      parts={['queue']}
     />
   );
 }
