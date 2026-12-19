@@ -21,13 +21,23 @@ class Permission(Enum):
     READ_EXPERIMENTS = "experiment:read"
     MANAGE_EXPERIMENTS = "experiment:manage"
     READ_RESULTS = "result:read"
+    READ_IDENTITY_RESULTS = "result:read_identity"
+    MANAGE_RUBRICS = "rubric:manage"
+    MANAGE_ASSIGNMENTS = "assignment:manage"
     PERFORM_EVALUATIONS = "evaluation:perform"
 
 
 VIEWER_PERMISSIONS = frozenset(
-    {Permission.READ_TENANT, Permission.READ_EXPERIMENTS, Permission.READ_RESULTS}
+    {
+        Permission.READ_TENANT,
+        Permission.READ_EXPERIMENTS,
+        Permission.READ_RESULTS,
+        Permission.READ_IDENTITY_RESULTS,
+    }
 )
-EVALUATOR_PERMISSIONS = VIEWER_PERMISSIONS | {Permission.PERFORM_EVALUATIONS}
+EVALUATOR_PERMISSIONS = (VIEWER_PERMISSIONS - {Permission.READ_IDENTITY_RESULTS}) | {
+    Permission.PERFORM_EVALUATIONS
+}
 ROLE_PERMISSIONS: dict[str, frozenset[Permission]] = {
     MembershipRole.OWNER: frozenset(Permission),
     MembershipRole.ADMIN: EVALUATOR_PERMISSIONS
@@ -36,6 +46,9 @@ ROLE_PERMISSIONS: dict[str, frozenset[Permission]] = {
         Permission.READ_DIRECTORY,
         Permission.MANAGE_MEMBERSHIPS,
         Permission.MANAGE_EXPERIMENTS,
+        Permission.MANAGE_RUBRICS,
+        Permission.MANAGE_ASSIGNMENTS,
+        Permission.READ_IDENTITY_RESULTS,
     },
     MembershipRole.EVALUATOR: EVALUATOR_PERMISSIONS,
     MembershipRole.VIEWER: VIEWER_PERMISSIONS,

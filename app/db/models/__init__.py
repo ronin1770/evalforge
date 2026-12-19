@@ -14,6 +14,14 @@ from app.db.models.epic2 import (
     ModelResponse,
     ProviderConfiguration,
 )
+from app.db.models.evaluation import (
+    EvaluationAssignment,
+    EvaluationDraft,
+    EvaluationSubmission,
+    EvaluationTask,
+    Rubric,
+    RubricVersion,
+)
 from app.db.models.membership import Membership
 from app.db.models.password_reset_token import PasswordResetToken
 from app.db.models.refresh_token import RefreshToken
@@ -42,6 +50,12 @@ ALL_MODELS = (
     ModelResponse,
     PasswordResetToken,
     WebSession,
+    Rubric,
+    RubricVersion,
+    EvaluationAssignment,
+    EvaluationTask,
+    EvaluationDraft,
+    EvaluationSubmission,
 )
 
 __all__ = [

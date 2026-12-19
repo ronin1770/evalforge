@@ -34,7 +34,7 @@ Writer = Annotated[
     Depends(require_permission(Permission.MANAGE_EXPERIMENTS, for_update=True)),
 ]
 Reader = Annotated[
-    TenantAuthorization, Depends(require_permission(Permission.READ_RESULTS))
+    TenantAuthorization, Depends(require_permission(Permission.READ_IDENTITY_RESULTS))
 ]
 
 

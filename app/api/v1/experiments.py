@@ -31,7 +31,7 @@ router = APIRouter(
     responses=TENANT_ACCESS_RESPONSES,
 )
 Reader = Annotated[
-    TenantAuthorization, Depends(require_permission(Permission.READ_EXPERIMENTS))
+    TenantAuthorization, Depends(require_permission(Permission.READ_IDENTITY_RESULTS))
 ]
 Editor = Annotated[
     TenantAuthorization,
