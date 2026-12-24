@@ -8,6 +8,7 @@ import pytest
 
 from app.auth.service import InvalidRefreshToken, logout, rotate_refresh_token
 from app.core.config import Settings
+from app.core.security import access_token_issued_at
 from app.db.models.refresh_token import RefreshToken
 from app.db.models.user import User
 
@@ -23,7 +24,9 @@ class FakeSession:
         self.commits = 0
         self.rollbacks = 0
 
-    def scalar(self, _statement: Any) -> RefreshToken | None:
+    def scalar(self, _statement: Any) -> Any:
+        if "min(" in str(_statement):
+            return self.token.created_at if self.token else None
         return self.token
 
     def get(self, _model: Any, _identifier: Any) -> User | None:
@@ -54,6 +57,7 @@ def refresh_token(*, consumed: bool = False) -> RefreshToken:
         family_id=uuid.uuid4(),
         expires_at=now + timedelta(days=2),
         consumed_at=now if consumed else None,
+        created_at=now,
     )
 
 
@@ -73,7 +77,9 @@ def test_rotation_consumes_token_and_preserves_absolute_expiry(
     monkeypatch.setattr(service, "generate_refresh_token", lambda: "successor")
 
     pair = rotate_refresh_token(
-        session, raw_token="original", settings=settings()  # type: ignore[arg-type]
+        session,
+        raw_token="original",
+        settings=settings(),  # type: ignore[arg-type]
     )
 
     successor = session.added[0]
@@ -90,12 +96,44 @@ def test_replayed_token_revokes_family_before_error() -> None:
 
     with pytest.raises(InvalidRefreshToken):
         rotate_refresh_token(
-            session, raw_token="replayed", settings=settings()  # type: ignore[arg-type]
+            session,
+            raw_token="replayed",
+            settings=settings(),  # type: ignore[arg-type]
         )
 
     assert len(session.executed) == 1
     assert session.commits == 1
     assert session.rollbacks == 0
+
+
+def test_rotation_keeps_original_authentication_time(monkeypatch: object) -> None:
+    from app.auth import service
+
+    token = refresh_token()
+    token.created_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    reset_at = token.created_at + timedelta(minutes=30)
+    user = User(
+        id=token.user_id,
+        email="user@example.com",
+        password_hash="hash",
+        password_reset_at=reset_at,
+        is_active=True,
+    )
+    session = FakeSession(token, user)
+    monkeypatch.setattr(service, "generate_refresh_token", lambda: "successor")
+    pair = rotate_refresh_token(
+        session,
+        raw_token="original",
+        settings=settings(),  # type: ignore[arg-type]
+    )
+    assert (
+        abs(
+            (
+                access_token_issued_at(pair.access_token, settings()) - token.created_at
+            ).total_seconds()
+        )
+        < 0.001
+    )
 
 
 def test_unknown_logout_is_idempotent() -> None:

@@ -22,6 +22,7 @@ from app.api.v1.authorization import (
 )
 from app.api.v1.web_auth import COOKIE
 from app.audit import record_event
+from app.auth.csrf import valid_csrf
 from app.auth.dependencies import get_current_user, get_request_settings
 from app.auth.web_session import current_web_user
 from app.core.config import Settings
@@ -63,6 +64,10 @@ async def evaluation_user(
         and request.headers.get("origin") != settings.frontend_public_origin
     ):
         fail("invalid_origin", "Invalid request origin.", 403)
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not valid_csrf(
+        raw, request.headers.get("x-csrf-token"), settings
+    ):
+        fail("invalid_csrf", "Invalid CSRF token.", 403)
     return user
 
 
@@ -1073,7 +1078,8 @@ async def evaluation_reviewers(
         ).all()
         next_cursor = (
             base64.urlsafe_b64encode(str(offset + limit).encode()).decode()
-            if len(rows) > limit else None
+            if len(rows) > limit
+            else None
         )
         return {
             "items": [{"user_id": uid, "role": role} for uid, role in rows[:limit]],

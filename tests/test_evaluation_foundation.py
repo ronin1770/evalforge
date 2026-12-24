@@ -121,9 +121,11 @@ def test_cookie_mutation_rejects_invalid_origin(client, monkeypatch):
 def test_cookie_and_bearer_share_evaluation_principal(monkeypatch):
     from types import SimpleNamespace
 
+    import pytest
     from starlette.requests import Request
 
     import app.api.v1.evaluations as evaluations
+    from app.auth.csrf import csrf_token
     from app.core.config import Settings
 
     settings = Settings(environment="testing", debug=False)
@@ -149,10 +151,44 @@ def test_cookie_and_bearer_share_evaluation_principal(monkeypatch):
             }
         )
 
-    assert (
+    with pytest.raises(evaluations.ApplicationError) as missing:
         asyncio.run(
             evaluations.evaluation_user(
                 request("POST", {"origin": settings.frontend_public_origin}),
+                None,
+                settings,
+                "opaque",
+            )
+        )
+    assert missing.value.status_code == 403
+
+    with pytest.raises(evaluations.ApplicationError) as cross_session:
+        asyncio.run(
+            evaluations.evaluation_user(
+                request(
+                    "POST",
+                    {
+                        "origin": settings.frontend_public_origin,
+                        "x-csrf-token": csrf_token("another-session", settings),
+                    },
+                ),
+                None,
+                settings,
+                "opaque",
+            )
+        )
+    assert cross_session.value.status_code == 403
+
+    assert (
+        asyncio.run(
+            evaluations.evaluation_user(
+                request(
+                    "POST",
+                    {
+                        "origin": settings.frontend_public_origin,
+                        "x-csrf-token": csrf_token("opaque", settings),
+                    },
+                ),
                 None,
                 settings,
                 "opaque",
@@ -231,26 +267,39 @@ def test_score_validation_rejects_out_of_scale():
 def test_revision_contract_separates_draft_and_task():
     from pydantic import ValidationError
 
-    assert DraftWrite(criteria=[], expected_draft_revision=0).expected_draft_revision == 0
-    assert SubmissionWrite(
-        criteria=[], expected_draft_revision=2, expected_task_revision=1
-    ).expected_task_revision == 1
+    assert (
+        DraftWrite(criteria=[], expected_draft_revision=0).expected_draft_revision == 0
+    )
+    assert (
+        SubmissionWrite(
+            criteria=[], expected_draft_revision=2, expected_task_revision=1
+        ).expected_task_revision
+        == 1
+    )
     with pytest.raises(ValidationError):
         DraftWrite.model_validate({"criteria": [], "expected_revision": 0})
     with pytest.raises(ValidationError):
-        SubmissionWrite.model_validate(
-            {"criteria": [], "expected_draft_revision": 2}
-        )
+        SubmissionWrite.model_validate({"criteria": [], "expected_draft_revision": 2})
 
 
 def test_final_score_validation_rejects_missing_duplicate_and_unknown():
     from types import SimpleNamespace
 
     criteria = [
-        Criterion(key="accuracy", label="Accuracy", kind="numeric", weight=50,
-                  scale={"min": 1, "max": 5, "step": 1}),
-        Criterion(key="quality", label="Quality", kind="pass_fail", weight=50,
-                  require_rationale=True),
+        Criterion(
+            key="accuracy",
+            label="Accuracy",
+            kind="numeric",
+            weight=50,
+            scale={"min": 1, "max": 5, "step": 1},
+        ),
+        Criterion(
+            key="quality",
+            label="Quality",
+            kind="pass_fail",
+            weight=50,
+            require_rationale=True,
+        ),
     ]
     version = SimpleNamespace(criteria=[c.model_dump() for c in criteria])
     score = Score(criterion_key="accuracy", value=5)
@@ -595,21 +644,32 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             )
         )
         assert draft.status_code == 200, draft.text
-        stale_draft = asyncio.run(client._request(
-            "PUT", f"{base}/evaluation-queue/tasks/{task_id}/draft",
-            headers=reviewer, json={"criteria": [], "expected_draft_revision": 0},
-        ))
+        stale_draft = asyncio.run(
+            client._request(
+                "PUT",
+                f"{base}/evaluation-queue/tasks/{task_id}/draft",
+                headers=reviewer,
+                json={"criteria": [], "expected_draft_revision": 0},
+            )
+        )
         assert stale_draft.status_code == 412
-        assert client.get(
-            f"{base}/evaluation-queue/tasks/{task_id}", headers=reviewer
-        ).json()["draft"]["revision"] == 1
-        updated_draft = asyncio.run(client._request(
-            "PUT", f"{base}/evaluation-queue/tasks/{task_id}/draft",
-            headers=reviewer, json={
-                "criteria": [{"criterion_key": "accuracy", "value": 5}],
-                "expected_draft_revision": 1,
-            },
-        ))
+        assert (
+            client.get(
+                f"{base}/evaluation-queue/tasks/{task_id}", headers=reviewer
+            ).json()["draft"]["revision"]
+            == 1
+        )
+        updated_draft = asyncio.run(
+            client._request(
+                "PUT",
+                f"{base}/evaluation-queue/tasks/{task_id}/draft",
+                headers=reviewer,
+                json={
+                    "criteria": [{"criterion_key": "accuracy", "value": 5}],
+                    "expected_draft_revision": 1,
+                },
+            )
+        )
         assert updated_draft.status_code == 200, updated_draft.text
         assert updated_draft.json()["revision"] == 2
         assert (
@@ -663,25 +723,43 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
         )
         assert replay.json() == submitted.json()
         with Session(engine) as session:
-            assert session.scalar(select(func.count(AuditLog.id)).where(
-                AuditLog.tenant_id == tenant,
-                AuditLog.action == "evaluation.submit",
-                AuditLog.resource_id == UUID(submitted.json()["submission_id"]),
-            )) == 1
-        assert client.post(
-            f"{base}/evaluation-queue/tasks/{task_id}/submissions",
-            headers={**reviewer, "Idempotency-Key": "first"},
-            json={**payload, "feedback": "different"},
-        ).status_code == 409
-        assert client.post(
-            f"{base}/evaluation-queue/tasks/{task_id}/submissions",
-            headers={**reviewer, "Idempotency-Key": "other"},
-            json=payload,
-        ).status_code == 409
-        assert asyncio.run(client._request(
-            "PUT", f"{base}/evaluation-queue/tasks/{task_id}/draft",
-            headers=reviewer, json={"criteria": [], "expected_draft_revision": 2},
-        )).status_code == 409
+            assert (
+                session.scalar(
+                    select(func.count(AuditLog.id)).where(
+                        AuditLog.tenant_id == tenant,
+                        AuditLog.action == "evaluation.submit",
+                        AuditLog.resource_id == UUID(submitted.json()["submission_id"]),
+                    )
+                )
+                == 1
+            )
+        assert (
+            client.post(
+                f"{base}/evaluation-queue/tasks/{task_id}/submissions",
+                headers={**reviewer, "Idempotency-Key": "first"},
+                json={**payload, "feedback": "different"},
+            ).status_code
+            == 409
+        )
+        assert (
+            client.post(
+                f"{base}/evaluation-queue/tasks/{task_id}/submissions",
+                headers={**reviewer, "Idempotency-Key": "other"},
+                json=payload,
+            ).status_code
+            == 409
+        )
+        assert (
+            asyncio.run(
+                client._request(
+                    "PUT",
+                    f"{base}/evaluation-queue/tasks/{task_id}/draft",
+                    headers=reviewer,
+                    json={"criteria": [], "expected_draft_revision": 2},
+                )
+            ).status_code
+            == 409
+        )
         with Session(engine) as session:
             with pytest.raises(DBAPIError):
                 session.execute(

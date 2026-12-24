@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.auth.reset_cutoff import family_started_at, pre_reset_expired
 from app.auth.service import TokenPair
 from app.core.config import Settings
 from app.core.security import digest_refresh_token
@@ -53,6 +54,9 @@ def current_web_user(session: Session, raw: str | None) -> User | None:
         or refresh.expires_at <= now
         or refresh.revoked_at is not None
         or not user.is_active
+        or pre_reset_expired(
+            user.password_reset_at, family_started_at(session, refresh), now
+        )
     ):
         return None
     set_identity(session, user.id)

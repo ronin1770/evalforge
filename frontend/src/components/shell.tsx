@@ -1,4 +1,5 @@
 'use client';
+import { csrfToken } from '@/lib/csrf';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Menu, X, Moon, Sun } from 'lucide-react';
 import Link from 'next/link';
@@ -84,9 +85,10 @@ export function Shell({
         <button
           className="rounded px-3 py-2 text-sm underline"
           onClick={async () => {
+            const token = await csrfToken();
             await fetch('/api/auth/logout', {
               method: 'POST',
-              headers: { 'content-type': 'application/json' },
+              headers: { 'content-type': 'application/json', 'x-csrf-token': token },
               body: '{}',
             });
             router.replace('/login');

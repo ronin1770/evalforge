@@ -1,5 +1,12 @@
 # P3-10 proposed API contracts
 
+# P3-14 update
+
+The P3-14 contract in [p3-14-authentication-contract.md](p3-14-authentication-contract.md)
+supersedes the recovery-route and browser-CSRF descriptions below. Public
+password recovery/reset routes are disabled; cookie-authenticated evaluation
+mutations and logout require a session-bound CSRF token.
+
 ## Backend implementation update (2026-12-19)
 
 The endpoint table below was a **proposal**; the user has since approved the backend foundation. `app/api/v1/evaluations.py` now implements rubric, assignment, queue, submission and history routes plus `PUT R/evaluation-queue/tasks/{task_id}/draft` with `{criteria,feedback,expected_revision}` and response `{revision,updated_at}`. Queue/list routes accept bounded `limit`, opaque `cursor` (and compatible `offset`), and return `items,next_cursor`. Browser frontend integration has not happened. The migration and evaluation lifecycle security tests passed in a disposable PostgreSQL database; this is not a live deployment or frontend acceptance result.

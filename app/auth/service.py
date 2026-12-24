@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.audit import record_event, record_outcome
+from app.auth.reset_cutoff import family_started_at, pre_reset_expired
 from app.core.config import Settings
 from app.core.security import (
     create_access_token,
@@ -85,9 +86,15 @@ def register_user(session: Session, *, email: str, password: str) -> User:
 
 
 def _token_pair(
-    user_id: uuid.UUID, refresh_token: str, settings: Settings
+    user_id: uuid.UUID,
+    refresh_token: str,
+    settings: Settings,
+    *,
+    auth_time: datetime | None = None,
 ) -> TokenPair:
-    access_token, expires_in = create_access_token(user_id, settings)
+    access_token, expires_in = create_access_token(
+        user_id, settings, auth_time=auth_time
+    )
     return TokenPair(access_token, refresh_token, expires_in)
 
 
@@ -194,6 +201,12 @@ def rotate_refresh_token(
         session.commit()
         raise InvalidRefreshToken
 
+    family_start = family_started_at(session, token)
+    if pre_reset_expired(user.password_reset_at, family_start, now):
+        _revoke_family(session, token.family_id, now)
+        session.commit()
+        raise InvalidRefreshToken
+
     raw_successor = generate_refresh_token()
     token.consumed_at = now
     session.add(
@@ -205,7 +218,12 @@ def rotate_refresh_token(
         )
     )
     session.commit()
-    return _token_pair(token.user_id, raw_successor, settings)
+    return _token_pair(
+        token.user_id,
+        raw_successor,
+        settings,
+        auth_time=family_start,
+    )
 
 
 def logout(session: Session, *, raw_token: str) -> None:

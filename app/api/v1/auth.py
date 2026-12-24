@@ -7,13 +7,12 @@ import re
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user, get_request_settings
-from app.auth.recovery import consume_reset, delivery_ready, issue_reset, send_reset
 from app.auth.service import (
     EmailAlreadyRegistered,
     InvalidCredentials,
@@ -352,37 +351,3 @@ async def current_memberships(
             for id, name, role in rows
         ]
     )
-
-
-@router.post("/password-recovery", status_code=202)
-async def request_recovery(
-    payload: RecoveryRequest,
-    request: Request,
-    background_tasks: BackgroundTasks,
-    session: Annotated[Session, Depends(get_async_db_session)],
-    settings: Annotated[Settings, Depends(get_request_settings)],
-) -> dict[str, str]:
-    if not delivery_ready(settings):
-        raise APIContractError("Recovery unavailable", status_code=503)
-    await _consume_or_reject(
-        session,
-        scope="recovery_ip",
-        identity=client_ip(request, settings),
-        limit=settings.recovery_rate_limit_per_ip,
-    )
-    delivery = await asyncio.to_thread(issue_reset, session, payload.email)
-    if delivery:
-        background_tasks.add_task(send_reset, settings, *delivery)
-    return {"message": "If the address is registered, a reset link will be sent."}
-
-
-@router.post("/password-reset", status_code=204)
-async def reset_password(
-    payload: ResetRequest,
-    session: Annotated[Session, Depends(get_async_db_session)],
-) -> Response:
-    if not await asyncio.to_thread(
-        consume_reset, session, payload.token, payload.password
-    ):
-        raise APIContractError("Invalid or expired reset link", status_code=400)
-    return Response(status_code=204)

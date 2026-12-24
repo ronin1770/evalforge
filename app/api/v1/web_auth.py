@@ -4,7 +4,7 @@ import asyncio
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, Request, Response
+from fastapi import APIRouter, Cookie, Depends, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -12,13 +12,11 @@ from app.api.v1.auth import (
     CurrentMembership,
     CurrentMembershipsResponse,
     LoginRequest,
-    RecoveryRequest,
-    ResetRequest,
     SignupRequest,
     _consume_or_reject,
 )
+from app.auth.csrf import csrf_token, valid_csrf
 from app.auth.dependencies import get_request_settings
-from app.auth.recovery import consume_reset, delivery_ready, issue_reset, send_reset
 from app.auth.service import EmailAlreadyRegistered, InvalidCredentials, login
 from app.auth.signup import signup
 from app.auth.web_session import (
@@ -97,6 +95,7 @@ async def web_login(
         settings,
     )
     set_cookie(response, raw, settings)
+    response.headers["X-CSRF-Token"] = csrf_token(raw, settings)
     return {"authenticated": True}
 
 
@@ -138,6 +137,7 @@ async def web_signup(
             create_web_session, session, user.id, pair, settings
         )
         set_cookie(response, raw, settings)
+        response.headers["X-CSRF-Token"] = csrf_token(raw, settings)
         authenticated = True
     except Exception:
         session.rollback()
@@ -174,49 +174,27 @@ async def web_memberships(
     return {"user_id": str(user.id), "items": memberships.model_dump()["items"]}
 
 
+@router.get("/csrf")
+async def web_csrf(
+    session: Annotated[Session, Depends(get_async_db_session)],
+    settings: Annotated[Settings, Depends(get_request_settings)],
+    raw: Annotated[str | None, Cookie(alias=COOKIE)] = None,
+) -> dict[str, str]:
+    if current_web_user(session, raw) is None or raw is None:
+        raise APIContractError("Not authenticated", status_code=401)
+    return {"csrf_token": csrf_token(raw, settings)}
+
+
 @router.post("/logout", status_code=204, dependencies=[Depends(valid_origin)])
 async def web_logout(
     response: Response,
     session: Annotated[Session, Depends(get_async_db_session)],
+    settings: Annotated[Settings, Depends(get_request_settings)],
+    request: Request,
     raw: Annotated[str | None, Cookie(alias=COOKIE)] = None,
 ) -> None:
+    if raw and not valid_csrf(raw, request.headers.get("x-csrf-token"), settings):
+        raise APIContractError("Invalid CSRF token", status_code=403)
     await asyncio.to_thread(delete_web_session, session, raw)
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
     response.headers["Cache-Control"] = "no-store"
-
-
-@router.post(
-    "/password-recovery", status_code=202, dependencies=[Depends(valid_origin)]
-)
-async def web_recovery(
-    payload: RecoveryRequest,
-    request: Request,
-    background_tasks: BackgroundTasks,
-    session: Annotated[Session, Depends(get_async_db_session)],
-    settings: Annotated[Settings, Depends(get_request_settings)],
-) -> dict[str, str]:
-    if not delivery_ready(settings):
-        raise APIContractError("Recovery unavailable", status_code=503)
-    await _consume_or_reject(
-        session,
-        scope="recovery_ip",
-        identity=client_ip(request, settings),
-        limit=settings.recovery_rate_limit_per_ip,
-    )
-    delivery = await asyncio.to_thread(issue_reset, session, payload.email)
-    if delivery:
-        background_tasks.add_task(send_reset, settings, *delivery)
-    return {"message": "If the address is registered, a reset link will be sent."}
-
-
-@router.post("/password-reset", status_code=204, dependencies=[Depends(valid_origin)])
-async def web_reset(
-    payload: ResetRequest,
-    response: Response,
-    session: Annotated[Session, Depends(get_async_db_session)],
-) -> None:
-    if not await asyncio.to_thread(
-        consume_reset, session, payload.token, payload.password
-    ):
-        raise APIContractError("Invalid or expired reset link", status_code=400)
-    response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")

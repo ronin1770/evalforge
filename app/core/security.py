@@ -73,6 +73,7 @@ def create_access_token(
     settings: Settings,
     *,
     now: datetime | None = None,
+    auth_time: datetime | None = None,
 ) -> tuple[str, int]:
     """Create a signed access token and return it with its lifetime in seconds."""
     issued_at = now or datetime.now(timezone.utc)
@@ -83,6 +84,7 @@ def create_access_token(
         "aud": settings.jwt_audience,
         "sub": str(user_id),
         "iat": issued_at,
+        "auth_time": (auth_time or issued_at).timestamp(),
         "exp": expires_at,
         "token_type": ACCESS_TOKEN_TYPE,
     }
@@ -103,9 +105,7 @@ def decode_access_token(token: str, settings: Settings) -> str:
             algorithms=[JWT_ALGORITHM],
             issuer=settings.jwt_issuer,
             audience=settings.jwt_audience,
-            options={
-                "require": ["iss", "aud", "sub", "iat", "exp", "token_type"]
-            },
+            options={"require": ["iss", "aud", "sub", "iat", "exp", "token_type"]},
         )
     except jwt.PyJWTError as exc:
         raise InvalidAccessToken from exc
@@ -113,6 +113,22 @@ def decode_access_token(token: str, settings: Settings) -> str:
     if claims.get("token_type") != ACCESS_TOKEN_TYPE or not isinstance(subject, str):
         raise InvalidAccessToken
     return subject
+
+
+def access_token_issued_at(token: str, settings: Settings) -> datetime:
+    """Read the server-signed issuance time after full JWT validation."""
+    decode_access_token(token, settings)
+    claims = jwt.decode(
+        token,
+        settings.jwt_signing_key.get_secret_value(),
+        algorithms=[JWT_ALGORITHM],
+        issuer=settings.jwt_issuer,
+        audience=settings.jwt_audience,
+    )
+    stamp = claims.get("auth_time", claims["iat"])
+    if not isinstance(stamp, (int, float)):
+        raise InvalidAccessToken
+    return datetime.fromtimestamp(stamp, timezone.utc)
 
 
 def generate_refresh_token() -> str:

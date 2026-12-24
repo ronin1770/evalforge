@@ -10,7 +10,5 @@ export const authPaths = {
   logout: '/api/v1/auth/logout',
   me: '/api/v1/auth/me',
   memberships: '/api/v1/auth/me/tenants',
-  recovery: '/api/v1/auth/password-recovery',
-  reset: '/api/v1/auth/password-reset',
 } as const;
 // TokenResponse is deliberately server-side only. Future BFF code must never serialize it to clients.

@@ -1,4 +1,5 @@
 export type Page<T> = { items: T[]; next_cursor: string | null };
+import { csrfToken } from './csrf';
 export type Task = {
   id: string;
   assignment_id: string;
@@ -33,9 +34,13 @@ export async function evaluationRequest<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
+  const method = init?.method?.toUpperCase() ?? 'GET';
+  const headers = new Headers(init?.headers);
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method))
+    headers.set('x-csrf-token', await csrfToken());
   const response = await fetch(
     `/api/evaluation/${encodeURIComponent(tenantId)}/${path}`,
-    { credentials: 'same-origin', cache: 'no-store', ...init },
+    { credentials: 'same-origin', cache: 'no-store', ...init, headers },
   );
   if (!response.ok) {
     const data = await response.json().catch(() => null);

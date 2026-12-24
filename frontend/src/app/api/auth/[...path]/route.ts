@@ -5,9 +5,8 @@ const allowed = new Set([
   'login',
   'signup',
   'logout',
-  'password-recovery',
-  'password-reset',
   'me/tenants',
+  'csrf',
 ]);
 
 async function proxy(
@@ -16,7 +15,7 @@ async function proxy(
   method: 'GET' | 'POST',
 ) {
   const action = path.join('/');
-  if (!allowed.has(action) || (method === 'GET') !== (action === 'me/tenants'))
+  if (!allowed.has(action) || (method === 'GET') !== (action === 'me/tenants' || action === 'csrf'))
     return new NextResponse(null, { status: 404 });
   if (method === 'POST') {
     const origin = request.headers.get('origin');
@@ -39,6 +38,9 @@ async function proxy(
         'content-type': 'application/json',
         cookie,
         origin: request.nextUrl.origin,
+        ...(request.headers.get('x-csrf-token')
+          ? { 'x-csrf-token': request.headers.get('x-csrf-token')! }
+          : {}),
       },
       body: method === 'POST' ? await request.text() : undefined,
       cache: 'no-store',

@@ -12,6 +12,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.audit import record_event
+from app.auth.reset_cutoff import manual_password_reset
 from app.auth.service import normalize_email
 from app.core.config import Settings
 from app.core.security import hash_password
@@ -103,7 +104,7 @@ def consume_reset(session: Session, raw: str, password: str) -> bool:
         session.rollback()
         return False
     set_identity(session, user.id)
-    user.password_hash = hash_password(password)
+    manual_password_reset(session, user, hash_password(password))
     token.consumed_at = now
     session.execute(
         update(RefreshToken)

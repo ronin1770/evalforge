@@ -9,9 +9,14 @@ from typing import Annotated
 from fastapi import Depends, Header, Request, status
 from sqlalchemy.orm import Session
 
+from app.auth.reset_cutoff import pre_reset_expired
 from app.core.config import Settings
 from app.core.exceptions import APIContractError
-from app.core.security import InvalidAccessToken, decode_access_token
+from app.core.security import (
+    InvalidAccessToken,
+    access_token_issued_at,
+    decode_access_token,
+)
 from app.db.models.user import User
 from app.db.session import get_async_db_session
 from app.db.tenant_context import set_identity
@@ -50,5 +55,12 @@ async def get_current_user(
     user = await asyncio.to_thread(session.get, User, user_id)
     if user is None or not user.is_active:
         raise invalid_access_token()
+    try:
+        if pre_reset_expired(
+            user.password_reset_at, access_token_issued_at(token, settings)
+        ):
+            raise invalid_access_token()
+    except (InvalidAccessToken, ValueError, OverflowError):
+        raise invalid_access_token() from None
     await asyncio.to_thread(set_identity, session, user_id)
     return user

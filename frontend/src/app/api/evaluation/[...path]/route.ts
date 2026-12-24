@@ -30,6 +30,9 @@ async function proxy(request: NextRequest, path: string[], method: string) {
         cookie: request.headers.get('cookie') ?? '',
         origin: request.nextUrl.origin,
         'content-type': 'application/json',
+        ...(request.headers.get('x-csrf-token')
+          ? { 'x-csrf-token': request.headers.get('x-csrf-token')! }
+          : {}),
         ...(request.headers.get('idempotency-key')
           ? { 'idempotency-key': request.headers.get('idempotency-key')! }
           : {}),
