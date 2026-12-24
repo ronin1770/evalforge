@@ -5,14 +5,16 @@ import asyncio
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import delete, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.api.v1.evaluations import (
     AssignmentCreate,
     Criterion,
+    DraftWrite,
     Score,
+    SubmissionWrite,
     assignment_request_hash,
     blind_detail,
     canonical_definition,
@@ -20,6 +22,7 @@ from app.api.v1.evaluations import (
     validate_scores,
 )
 from app.core.exceptions import ApplicationError
+from app.db.models import AuditLog
 from app.db.models.epic2 import (
     Dataset,
     Experiment,
@@ -223,6 +226,50 @@ def test_score_validation_rejects_out_of_scale():
         assert error.status_code == 422
     else:
         raise AssertionError("out-of-scale score was accepted")
+
+
+def test_revision_contract_separates_draft_and_task():
+    from pydantic import ValidationError
+
+    assert DraftWrite(criteria=[], expected_draft_revision=0).expected_draft_revision == 0
+    assert SubmissionWrite(
+        criteria=[], expected_draft_revision=2, expected_task_revision=1
+    ).expected_task_revision == 1
+    with pytest.raises(ValidationError):
+        DraftWrite.model_validate({"criteria": [], "expected_revision": 0})
+    with pytest.raises(ValidationError):
+        SubmissionWrite.model_validate(
+            {"criteria": [], "expected_draft_revision": 2}
+        )
+
+
+def test_final_score_validation_rejects_missing_duplicate_and_unknown():
+    from types import SimpleNamespace
+
+    criteria = [
+        Criterion(key="accuracy", label="Accuracy", kind="numeric", weight=50,
+                  scale={"min": 1, "max": 5, "step": 1}),
+        Criterion(key="quality", label="Quality", kind="pass_fail", weight=50,
+                  require_rationale=True),
+    ]
+    version = SimpleNamespace(criteria=[c.model_dump() for c in criteria])
+    score = Score(criterion_key="accuracy", value=5)
+    validate_scores(version, [score], final=False)
+    for scores in (
+        [score],
+        [score, score],
+        [Score(criterion_key="unknown", value=5)],
+        [score, Score(criterion_key="quality", value="pass")],
+    ):
+        with pytest.raises(ApplicationError):
+            validate_scores(version, scores, final=True)
+    with pytest.raises(ValueError):
+        Score(criterion_key="quality", value="invalid")
+    validate_scores(
+        version,
+        [score, Score(criterion_key="quality", value="pass", rationale="Checked")],
+        final=True,
+    )
 
 
 def test_labeled_score_uses_published_mapping():
@@ -543,11 +590,28 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
                 headers=reviewer,
                 json={
                     "criteria": [{"criterion_key": "accuracy", "value": 5}],
-                    "expected_revision": 0,
+                    "expected_draft_revision": 0,
                 },
             )
         )
         assert draft.status_code == 200, draft.text
+        stale_draft = asyncio.run(client._request(
+            "PUT", f"{base}/evaluation-queue/tasks/{task_id}/draft",
+            headers=reviewer, json={"criteria": [], "expected_draft_revision": 0},
+        ))
+        assert stale_draft.status_code == 412
+        assert client.get(
+            f"{base}/evaluation-queue/tasks/{task_id}", headers=reviewer
+        ).json()["draft"]["revision"] == 1
+        updated_draft = asyncio.run(client._request(
+            "PUT", f"{base}/evaluation-queue/tasks/{task_id}/draft",
+            headers=reviewer, json={
+                "criteria": [{"criterion_key": "accuracy", "value": 5}],
+                "expected_draft_revision": 1,
+            },
+        ))
+        assert updated_draft.status_code == 200, updated_draft.text
+        assert updated_draft.json()["revision"] == 2
         assert (
             client.get(
                 f"{base}/evaluation-queue/tasks/{task_id}", headers=reviewer
@@ -556,8 +620,21 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
         )
         payload = {
             "criteria": [{"criterion_key": "accuracy", "value": 5}],
-            "expected_revision": 1,
+            "expected_draft_revision": 2,
+            "expected_task_revision": 1,
         }
+        stale_submit = client.post(
+            f"{base}/evaluation-queue/tasks/{task_id}/submissions",
+            headers={**reviewer, "Idempotency-Key": "stale"},
+            json={**payload, "expected_draft_revision": 1},
+        )
+        assert stale_submit.status_code == 412
+        stale_task = client.post(
+            f"{base}/evaluation-queue/tasks/{task_id}/submissions",
+            headers={**reviewer, "Idempotency-Key": "stale-task"},
+            json={**payload, "expected_task_revision": 2},
+        )
+        assert stale_task.status_code == 412
         submitted = client.post(
             f"{base}/evaluation-queue/tasks/{task_id}/submissions",
             headers={**reviewer, "Idempotency-Key": "first"},
@@ -585,6 +662,26 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             json=payload,
         )
         assert replay.json() == submitted.json()
+        with Session(engine) as session:
+            assert session.scalar(select(func.count(AuditLog.id)).where(
+                AuditLog.tenant_id == tenant,
+                AuditLog.action == "evaluation.submit",
+                AuditLog.resource_id == UUID(submitted.json()["submission_id"]),
+            )) == 1
+        assert client.post(
+            f"{base}/evaluation-queue/tasks/{task_id}/submissions",
+            headers={**reviewer, "Idempotency-Key": "first"},
+            json={**payload, "feedback": "different"},
+        ).status_code == 409
+        assert client.post(
+            f"{base}/evaluation-queue/tasks/{task_id}/submissions",
+            headers={**reviewer, "Idempotency-Key": "other"},
+            json=payload,
+        ).status_code == 409
+        assert asyncio.run(client._request(
+            "PUT", f"{base}/evaluation-queue/tasks/{task_id}/draft",
+            headers=reviewer, json={"criteria": [], "expected_draft_revision": 2},
+        )).status_code == 409
         with Session(engine) as session:
             with pytest.raises(DBAPIError):
                 session.execute(

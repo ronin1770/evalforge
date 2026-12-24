@@ -245,7 +245,15 @@ class EvaluationWrite(BaseModel):
     model_config = ConfigDict(extra="forbid")
     criteria: list[Score]
     feedback: str | None = Field(default=None, max_length=10000)
-    expected_revision: int = Field(ge=0)
+
+
+class DraftWrite(EvaluationWrite):
+    expected_draft_revision: int = Field(ge=0)
+
+
+class SubmissionWrite(EvaluationWrite):
+    expected_draft_revision: int = Field(ge=0)
+    expected_task_revision: int = Field(ge=1)
 
 
 def rubric_view(row: Rubric) -> dict:
@@ -1783,7 +1791,7 @@ def _save_draft(
     tenant_id: UUID,
     task_id: UUID,
     user_id: UUID,
-    payload: EvaluationWrite,
+    payload: DraftWrite,
 ) -> dict:
     task = own_task(session, tenant_id, task_id, user_id, lock=True)
     if task.state != "pending":
@@ -1798,7 +1806,7 @@ def _save_draft(
         .with_for_update()
     )
     current = draft.revision if draft else 0
-    if current != payload.expected_revision:
+    if current != payload.expected_draft_revision:
         fail("stale_revision", "Draft changed. Reload it.", 412)
     if draft is None:
         draft = EvaluationDraft(
@@ -1821,7 +1829,7 @@ def _save_draft(
 async def save_draft(
     tenant_id: UUID,
     task_id: UUID,
-    payload: EvaluationWrite,
+    payload: DraftWrite,
     user: CurrentUser,
     access: Reviewer,
     session: DatabaseSession,
@@ -1837,7 +1845,7 @@ def _submit(
     tenant_id: UUID,
     task_id: UUID,
     user_id: UUID,
-    payload: EvaluationWrite,
+    payload: SubmissionWrite,
     key: str,
 ) -> dict:
     task = own_task(session, tenant_id, task_id, user_id, lock=True)
@@ -1868,8 +1876,16 @@ def _submit(
         fail("already_submitted", "Task has already been submitted.", 409)
     if task.state != "pending":
         fail("invalid_state", "Task is no longer editable.", 409)
-    if task.revision != payload.expected_revision:
+    if task.revision != payload.expected_task_revision:
         fail("stale_revision", "Task changed. Reload it.", 412)
+    draft = session.scalar(
+        select(EvaluationDraft).where(
+            EvaluationDraft.tenant_id == tenant_id,
+            EvaluationDraft.task_id == task_id,
+        )
+    )
+    if (draft.revision if draft else 0) != payload.expected_draft_revision:
+        fail("stale_revision", "Draft changed. Reload it.", 412)
     version = task_version(session, task)
     validate_scores(version, payload.criteria, final=True)
     submission = EvaluationSubmission(
@@ -1922,7 +1938,7 @@ def _submit(
 async def submit(
     tenant_id: UUID,
     task_id: UUID,
-    payload: EvaluationWrite,
+    payload: SubmissionWrite,
     user: CurrentUser,
     access: Reviewer,
     session: DatabaseSession,
