@@ -13,9 +13,11 @@ export default function Home() {
         <Link href="/register" className="underline">
           Create account
         </Link>
-        <Link href="/demo/evaluation/item-1" className="underline">
-          Evaluation demo
-        </Link>
+        {process.env.NODE_ENV !== 'production' && (
+          <Link href="/demo/evaluation/item-1" className="underline">
+            Evaluation demo
+          </Link>
+        )}
       </div>
     </main>
   );

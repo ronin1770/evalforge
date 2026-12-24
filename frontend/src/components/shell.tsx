@@ -1,5 +1,6 @@
 'use client';
 import { csrfToken } from '@/lib/csrf';
+import { errorMessage, normalizeError } from '@/lib/api';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Menu, X, Moon, Sun } from 'lucide-react';
 import Link from 'next/link';
@@ -19,6 +20,7 @@ export function Shell({
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [dark, setDark] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
   if (!context)
     return (
       <main id="main" className="p-8" role="status">
@@ -85,18 +87,27 @@ export function Shell({
         <button
           className="rounded px-3 py-2 text-sm underline"
           onClick={async () => {
-            const token = await csrfToken();
-            await fetch('/api/auth/logout', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json', 'x-csrf-token': token },
-              body: '{}',
-            });
-            router.replace('/login');
-            router.refresh();
+            try {
+              const token = await csrfToken();
+              const response = await fetch('/api/auth/logout', {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-csrf-token': token,
+                },
+                body: '{}',
+              });
+              if (!response.ok) throw normalizeError(response.status);
+              router.replace('/login');
+              router.refresh();
+            } catch (cause) {
+              setLogoutError(errorMessage(cause));
+            }
           }}
         >
           Sign out
         </button>
+        {logoutError && <span role="alert">{logoutError}</span>}
       </header>
       <div className="mx-auto flex max-w-7xl">
         <aside className="hidden w-64 shrink-0 border-r border-[var(--border)] p-5 md:block">

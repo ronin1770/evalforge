@@ -9,17 +9,27 @@ const resources = new Set([
   'evaluation-queue',
   'evaluation-history',
   'published-rubrics',
+  'rubrics',
 ]);
 
 async function proxy(request: NextRequest, path: string[], method: string) {
-  if (path.length < 2 || !/^[0-9a-f-]{36}$/i.test(path[0]) || !resources.has(path[1]))
+  if (
+    path.length < 2 ||
+    !/^[0-9a-f-]{36}$/i.test(path[0]) ||
+    !resources.has(path[1])
+  )
     return new NextResponse(null, { status: 404 });
   if (path.some((segment) => segment === '.' || segment === '..'))
     return new NextResponse(null, { status: 404 });
   if (method !== 'GET') {
     if (request.headers.get('origin') !== request.nextUrl.origin)
-      return NextResponse.json({ error: 'Invalid request origin' }, { status: 403 });
-    if (request.headers.get('content-type')?.split(';')[0] !== 'application/json')
+      return NextResponse.json(
+        { error: 'Invalid request origin' },
+        { status: 403 },
+      );
+    if (
+      request.headers.get('content-type')?.split(';')[0] !== 'application/json'
+    )
       return NextResponse.json({ error: 'Expected JSON' }, { status: 415 });
   }
   const upstream = await fetch(
@@ -41,13 +51,20 @@ async function proxy(request: NextRequest, path: string[], method: string) {
       cache: 'no-store',
     },
   );
-  return new NextResponse(upstream.status === 204 ? null : await upstream.text(), {
-    status: upstream.status,
-    headers: {
-      'content-type': upstream.headers.get('content-type') ?? 'application/json',
-      'cache-control': 'no-store',
+  return new NextResponse(
+    upstream.status === 204 ? null : await upstream.text(),
+    {
+      status: upstream.status,
+      headers: {
+        'content-type':
+          upstream.headers.get('content-type') ?? 'application/json',
+        'cache-control': 'no-store',
+        ...(upstream.headers.get('x-request-id')
+          ? { 'x-request-id': upstream.headers.get('x-request-id')! }
+          : {}),
+      },
     },
-  });
+  );
 }
 
 type Context = { params: Promise<{ path: string[] }> };

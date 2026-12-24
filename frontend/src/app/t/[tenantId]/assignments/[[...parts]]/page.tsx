@@ -14,8 +14,14 @@ export default async function Page({
   const context = tenantContext(session.userId, session.memberships, tenantId);
   if (!context) return <p role="alert">Verified membership is required.</p>;
   if (parts[0] === 'queue')
-    return context.membership.role === 'viewer' ? <p role="alert">Evaluation queue unavailable.</p> : <ServerQueueApp tenantId={tenantId} />;
+    return context.membership.role === 'viewer' ? (
+      <p role="alert">Evaluation queue unavailable.</p>
+    ) : (
+      <ServerQueueApp key={tenantId} tenantId={tenantId} />
+    );
   if (!['owner', 'admin'].includes(context.membership.role))
     return <p role="alert">Assignments are available to workspace managers.</p>;
-  return <ServerAssignmentsApp tenantId={tenantId} parts={parts} />;
+  return (
+    <ServerAssignmentsApp key={tenantId} tenantId={tenantId} parts={parts} />
+  );
 }

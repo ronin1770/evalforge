@@ -1,6 +1,6 @@
 import { getSession } from '@/lib/session';
 import { tenantContext } from '@/lib/tenant';
-import { RubricApp } from '@/components/rubric-app';
+import { ServerRubricApp } from '@/components/server-rubric-app';
 export default async function RubricsPage({
   params,
   searchParams,
@@ -16,7 +16,8 @@ export default async function RubricsPage({
   const context = tenantContext(session.userId, session.memberships, tenantId);
   if (!context) return <p role="alert">Verified membership is required.</p>;
   return (
-    <RubricApp
+    <ServerRubricApp
+      key={tenantId}
       tenantId={tenantId}
       role={context.membership.role}
       parts={parts}

@@ -13,6 +13,9 @@ export class ApiError extends Error {
   constructor(
     public kind: ApiErrorKind,
     public status?: number,
+    public code?: string,
+    public requestId?: string,
+    public retryAfter?: number,
   ) {
     super(
       kind === 'network'
@@ -26,6 +29,7 @@ const kinds: Record<number, ApiErrorKind> = {
   403: 'forbidden',
   404: 'not_found',
   409: 'conflict',
+  412: 'conflict',
   422: 'validation',
   429: 'rate_limited',
 };
@@ -34,6 +38,27 @@ export function normalizeError(status: number): ApiError {
     kinds[status] ?? (status >= 500 ? 'server' : 'unknown'),
     status,
   );
+}
+export function errorMessage(cause: unknown): string {
+  if (!(cause instanceof ApiError)) return 'Request failed. Try again.';
+  switch (cause.kind) {
+    case 'unauthorized':
+      return 'Session expired. Please sign in again.';
+    case 'forbidden':
+      return 'Access denied.';
+    case 'not_found':
+      return 'This item is missing or inaccessible.';
+    case 'conflict':
+      return 'This item changed. Reload the server version before trying again.';
+    case 'validation':
+      return 'The server rejected these values. Check the form and try again.';
+    case 'rate_limited':
+      return 'Too many requests. Please wait and try again.';
+    case 'network':
+      return 'Connection failed. Try again.';
+    default:
+      return 'Service unavailable. Try again.';
+  }
 }
 export function internalApiOrigin(): string {
   const value = process.env.API_INTERNAL_ORIGIN;

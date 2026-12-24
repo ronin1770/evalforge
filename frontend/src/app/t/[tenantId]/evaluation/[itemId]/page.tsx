@@ -13,5 +13,11 @@ export default async function Page({
   const context = tenantContext(session.userId, session.memberships, tenantId);
   if (!context || context.membership.role === 'viewer')
     return <p role="alert">Evaluation access is unavailable.</p>;
-  return <ServerEvaluationWorkspace tenantId={tenantId} taskId={itemId} />;
+  return (
+    <ServerEvaluationWorkspace
+      key={`${tenantId}:${itemId}`}
+      tenantId={tenantId}
+      taskId={itemId}
+    />
+  );
 }
