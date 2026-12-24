@@ -9,7 +9,16 @@ from sqlalchemy import delete, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from app.api.v1.evaluations import Criterion, Score, blind_detail, validate_scores
+from app.api.v1.evaluations import (
+    AssignmentCreate,
+    Criterion,
+    Score,
+    assignment_request_hash,
+    blind_detail,
+    canonical_definition,
+    stored_scores,
+    validate_scores,
+)
 from app.core.exceptions import ApplicationError
 from app.db.models.epic2 import (
     Dataset,
@@ -36,6 +45,8 @@ def test_evaluation_routes_require_auth(client):
     for path in (
         "/rubrics",
         "/evaluation-assignments",
+        "/evaluation-eligible-responses",
+        "/evaluation-progress",
         "/evaluation-queue/tasks",
         "/evaluation-history",
     ):
@@ -44,6 +55,119 @@ def test_evaluation_routes_require_auth(client):
             client.get((prefix + path).replace("{tenant_id}", str(uuid4()))).status_code
             == 401
         )
+
+
+def test_assignment_requires_single_reviewer():
+    with pytest.raises(ValueError):
+        AssignmentCreate.model_validate(
+            {
+                "run_id": str(uuid4()),
+                "rubric_version_id": str(uuid4()),
+                "items": [
+                    {"response_id": str(uuid4()), "reviewer_id": str(uuid4())},
+                    {"response_id": str(uuid4()), "reviewer_id": str(uuid4())},
+                ],
+            }
+        )
+
+
+def test_assignment_replay_hash_uses_canonical_items():
+    run_id, version_id, reviewer_id, first, second = (uuid4() for _ in range(5))
+    body = {
+        "run_id": run_id,
+        "rubric_version_id": version_id,
+        "items": [
+            {"response_id": first, "reviewer_id": reviewer_id},
+            {"response_id": second, "reviewer_id": reviewer_id},
+        ],
+    }
+    original = AssignmentCreate.model_validate(body)
+    reordered = AssignmentCreate.model_validate(
+        {**body, "items": list(reversed(body["items"]))}
+    )
+    changed = AssignmentCreate.model_validate({**body, "items": body["items"][:1]})
+    assert assignment_request_hash(original) == assignment_request_hash(reordered)
+    assert assignment_request_hash(original) != assignment_request_hash(changed)
+
+
+def test_cookie_mutation_rejects_invalid_origin(client, monkeypatch):
+    from types import SimpleNamespace
+
+    import app.api.v1.evaluations as evaluations
+
+    monkeypatch.setattr(
+        evaluations,
+        "current_web_user",
+        lambda session, raw: SimpleNamespace(id=uuid4()),
+    )
+    response = client.post(
+        f"/api/v1/tenants/{uuid4()}/evaluation-assignments",
+        headers={
+            "Cookie": "__Host-evalforge_session=opaque",
+            "Origin": "https://evil.example",
+        },
+        json={
+            "run_id": str(uuid4()),
+            "rubric_version_id": str(uuid4()),
+            "items": [{"response_id": str(uuid4()), "reviewer_id": str(uuid4())}],
+        },
+    )
+    assert response.status_code == 403
+
+
+def test_cookie_and_bearer_share_evaluation_principal(monkeypatch):
+    from types import SimpleNamespace
+
+    from starlette.requests import Request
+
+    import app.api.v1.evaluations as evaluations
+    from app.core.config import Settings
+
+    settings = Settings(environment="testing", debug=False)
+    principal = SimpleNamespace(id=uuid4())
+    monkeypatch.setattr(evaluations, "current_web_user", lambda session, raw: principal)
+
+    async def bearer(session, settings, authorization):
+        assert authorization == "Bearer token"
+        return principal
+
+    monkeypatch.setattr(evaluations, "get_current_user", bearer)
+
+    def request(method, headers):
+        return Request(
+            {
+                "type": "http",
+                "method": method,
+                "path": "/",
+                "headers": [
+                    (key.lower().encode(), value.encode())
+                    for key, value in headers.items()
+                ],
+            }
+        )
+
+    assert (
+        asyncio.run(
+            evaluations.evaluation_user(
+                request("POST", {"origin": settings.frontend_public_origin}),
+                None,
+                settings,
+                "opaque",
+            )
+        )
+        is principal
+    )
+    assert (
+        asyncio.run(
+            evaluations.evaluation_user(
+                request("POST", {"authorization": "Bearer token"}),
+                None,
+                settings,
+                None,
+            )
+        )
+        is principal
+    )
 
 
 def test_blind_projection_omits_structured_identity():
@@ -99,6 +223,49 @@ def test_score_validation_rejects_out_of_scale():
         assert error.status_code == 422
     else:
         raise AssertionError("out-of-scale score was accepted")
+
+
+def test_labeled_score_uses_published_mapping():
+    from types import SimpleNamespace
+
+    criterion = Criterion(
+        key="quality",
+        label="Quality",
+        kind="labeled",
+        weight=100,
+        options=[
+            {"id": "poor", "label": "Poor", "value": 0},
+            {"id": "excellent", "label": "Excellent", "value": 5},
+        ],
+    )
+    version = SimpleNamespace(criteria=[criterion.model_dump()])
+    selection = Score(criterion_key="quality", selected_option_id="excellent")
+    validate_scores(version, [selection], final=True)
+    assert stored_scores(version, [selection])[0]["numeric_value"] == 5
+    with pytest.raises(ApplicationError):
+        validate_scores(
+            version,
+            [
+                Score(
+                    criterion_key="quality",
+                    selected_option_id="excellent",
+                    numeric_value=9,
+                )
+            ],
+            final=True,
+        )
+    with pytest.raises(ApplicationError):
+        validate_scores(
+            version,
+            [Score(criterion_key="quality", selected_option_id="missing")],
+            final=True,
+        )
+
+
+def test_definition_hash_ignores_json_key_order():
+    assert canonical_definition([{"key": "a", "weight": 100}]) == canonical_definition(
+        [{"weight": 100, "key": "a"}]
+    )
 
 
 def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture):  # noqa: F811
@@ -253,19 +420,36 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
                     .values(name="Changed")
                 )
             session.rollback()
+        assignment_payload = {
+            "run_id": str(run),
+            "rubric_version_id": version,
+            "items": [
+                {"response_id": str(response_id), "reviewer_id": str(reviewer_id)},
+                {"response_id": str(response_id2), "reviewer_id": str(reviewer_id)},
+            ],
+        }
         assignment = client.post(
             f"{base}/evaluation-assignments",
-            headers=owner,
-            json={
-                "run_id": str(run),
-                "rubric_version_id": version,
-                "items": [
-                    {"response_id": str(response_id), "reviewer_id": str(reviewer_id)},
-                    {"response_id": str(response_id2), "reviewer_id": str(reviewer_id)},
-                ],
-            },
+            headers={**owner, "Idempotency-Key": "assignment-first"},
+            json=assignment_payload,
         )
         assert assignment.status_code == 201, assignment.text
+        replay = client.post(
+            f"{base}/evaluation-assignments",
+            headers={**owner, "Idempotency-Key": "assignment-first"},
+            json={
+                **assignment_payload,
+                "items": list(reversed(assignment_payload["items"])),
+            },
+        )
+        assert replay.json() == assignment.json()
+        conflict = client.post(
+            f"{base}/evaluation-assignments",
+            headers={**owner, "Idempotency-Key": "assignment-first"},
+            json={**assignment_payload, "items": assignment_payload["items"][:1]},
+        )
+        assert conflict.status_code == 409
+        assert conflict.json()["error"]["code"] == "idempotency_conflict"
         duplicate = client.post(
             f"{base}/evaluation-assignments",
             headers=owner,
@@ -289,6 +473,34 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
         assert detail.status_code == 200, detail.text
         assert detail.json()["position"] == 1 and detail.json()["total"] == 2
         assert "response_id" not in detail.text and "Hidden model" not in detail.text
+        second_task = queue.json()["items"][1]
+        moved = client.post(
+            f"{base}/evaluation-assignments/{assignment.json()['id']}/tasks/{second_task['task_id']}/reassign",
+            headers=owner,
+            json={
+                "reviewer_id": str(other_reviewer_id),
+                "expected_revision": 1,
+                "reason": "Coverage",
+            },
+        )
+        assert moved.status_code == 200, moved.text
+        assert moved.json()["id"] == second_task["task_id"]
+        assert moved.json()["neutral_label"] == second_task["neutral_label"]
+        assert moved.json()["assignment_id"] != assignment.json()["id"]
+        assert (
+            client.get(
+                f"{base}/evaluation-queue/tasks/{second_task['task_id']}",
+                headers=reviewer,
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                f"{base}/evaluation-queue/tasks/{second_task['task_id']}",
+                headers=other_reviewer,
+            ).status_code
+            == 200
+        )
         assert (
             client.get(
                 f"/api/v1/tenants/{uuid4()}/evaluation-queue/tasks/{task_id}",
@@ -352,6 +564,21 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             json=payload,
         )
         assert submitted.status_code == 201, submitted.text
+        progress = client.get(f"{base}/evaluation-progress", headers=owner)
+        assert progress.status_code == 200, progress.text
+        assert progress.json()["total_tasks"] == 2
+        assert progress.json()["submitted_tasks"] == 1
+        rejected_reassign = client.post(
+            f"{base}/evaluation-assignments/{assignment.json()['id']}/tasks/{task_id}/reassign",
+            headers=owner,
+            json={
+                "reviewer_id": str(other_reviewer_id),
+                "expected_revision": 2,
+                "reason": "Late",
+            },
+        )
+        assert rejected_reassign.status_code == 409
+        assert rejected_reassign.json()["error"]["code"] == "already_submitted"
         replay = client.post(
             f"{base}/evaluation-queue/tasks/{task_id}/submissions",
             headers={**reviewer, "Idempotency-Key": "first"},

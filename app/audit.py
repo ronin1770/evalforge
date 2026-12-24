@@ -25,6 +25,9 @@ _ALLOWED_METADATA = frozenset(
         "invalid_records",
         "exported_records",
         "changed_fields",
+        "old_reviewer_id",
+        "new_reviewer_id",
+        "reassignment_reason",
     }
 )
 _STATUSES = frozenset({"success", "failure", "denied"})
@@ -52,6 +55,14 @@ _PROVIDER_FIELDS = frozenset(
         "api_key",
     }
 )
+
+
+def _valid_uuid(value: str) -> bool:
+    try:
+        UUID(value)
+        return True
+    except ValueError:
+        return False
 
 
 def record_event(
@@ -86,6 +97,10 @@ def record_event(
             or not value
             or any(field not in _PROVIDER_FIELDS for field in value)
             if key == "changed_fields"
+            else not isinstance(value, str) or len(value) > 1000
+            if key == "reassignment_reason"
+            else not isinstance(value, str) or not _valid_uuid(value)
+            if key in {"old_reviewer_id", "new_reviewer_id"}
             else not isinstance(value, int) or isinstance(value, bool) or value < 0
         )
         for key, value in extra.items()

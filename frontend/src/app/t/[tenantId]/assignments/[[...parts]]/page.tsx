@@ -1,6 +1,7 @@
 import { getSession } from '@/lib/session';
 import { tenantContext } from '@/lib/tenant';
-import { AssignmentsApp } from '@/components/assignments-app';
+import { ServerAssignmentsApp } from '@/components/server-assignments-app';
+import { ServerQueueApp } from '@/components/server-queue-app';
 export default async function Page({
   params,
 }: {
@@ -12,12 +13,9 @@ export default async function Page({
     return <p role="alert">Workspace unavailable.</p>;
   const context = tenantContext(session.userId, session.memberships, tenantId);
   if (!context) return <p role="alert">Verified membership is required.</p>;
-  return (
-    <AssignmentsApp
-      tenantId={tenantId}
-      userId={context.userId}
-      role={context.membership.role}
-      parts={parts}
-    />
-  );
+  if (parts[0] === 'queue')
+    return context.membership.role === 'viewer' ? <p role="alert">Evaluation queue unavailable.</p> : <ServerQueueApp tenantId={tenantId} />;
+  if (!['owner', 'admin'].includes(context.membership.role))
+    return <p role="alert">Assignments are available to workspace managers.</p>;
+  return <ServerAssignmentsApp tenantId={tenantId} parts={parts} />;
 }

@@ -30,8 +30,17 @@ The reusable `RubricScoringDefinition` in `src/lib/rubrics.ts` carries immutable
 
 ## P3-06 assignment demo
 
+The authenticated `/t/<tenantId>/assignments` route now uses the P3-10/P3-12
+APIs through the same-origin HttpOnly-session proxy. It currently loads the
+first 100 records per administrative list. The local-storage code described
+below remains for prototype components and tests.
+
 Assignments use versioned, tenant-scoped browser localStorage and deterministic fixture runs/reviewers. The repository rechecks selections and ownership when creating, reassigning, or submitting an evaluation. The tenant evaluation route uses the existing P3-04 scoring workspace and keeps drafts under its tenant, reviewer, run, and response key. Reassignment leaves the former reviewer's draft in place and starts the new reviewer's draft separately. The seed includes pending, in-progress, completed, and historically reassigned examples. Browser storage is a demo adapter: simultaneous tabs/users are not fully serialized, and fixture reviewer IDs need to match the signed-in demo user ID for that user's queue to contain work.
 
 ### My Evaluation Queue mock data
+
+The authenticated `/t/<tenantId>/queue` route and blind task workspace now
+read and write server records. The local queue described below remains a
+prototype fixture, not the production route.
 
 The tenant queue uses browser storage and the verified session user ID. On first visit, it seeds response-level tasks and two sample evaluations for that user. Queue rows use the assignment ID and response ID together; submitted evaluations open in read-only mode. Drafts remain scoped by tenant, reviewer, run, and response. Assignment changes and evaluation saves refresh the queue in the same tab. The sample run, dataset, and rubric relationships are frontend fixtures; production integration still requires server-side ownership checks and persistent assignment and evaluation APIs.

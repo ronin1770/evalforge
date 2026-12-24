@@ -4,27 +4,30 @@ import asyncio
 import base64
 import hashlib
 import json
+import math
 import secrets
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Cookie, Depends, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.v1.authorization import (
-    CurrentUser,
     DatabaseSession,
     TenantAuthorization,
-    require_permission,
 )
+from app.api.v1.web_auth import COOKIE
 from app.audit import record_event
+from app.auth.dependencies import get_current_user, get_request_settings
+from app.auth.web_session import current_web_user
+from app.core.config import Settings
 from app.core.exceptions import ApplicationError
-from app.db.models import Membership, Role
-from app.db.models.epic2 import ExperimentRunItem, ModelResponse
+from app.db.models import Membership, Role, User
+from app.db.models.epic2 import ExperimentRun, ExperimentRunItem, ModelResponse
 from app.db.models.evaluation import (
     EvaluationAssignment,
     EvaluationDraft,
@@ -33,17 +36,62 @@ from app.db.models.evaluation import (
     Rubric,
     RubricVersion,
 )
-from app.tenancy.permissions import Permission, has_permission
+from app.db.session import get_async_db_session
+from app.tenancy.access import require_tenant
+from app.tenancy.permissions import Permission
 
 router = APIRouter(prefix="/tenants/{tenant_id}", tags=["human-evaluations"])
+
+
+async def evaluation_user(
+    request: Request,
+    session: Annotated[Session, Depends(get_async_db_session)],
+    settings: Annotated[Settings, Depends(get_request_settings)],
+    raw: Annotated[str | None, Cookie(alias=COOKIE)] = None,
+) -> User:
+    if request.headers.get("authorization"):
+        return await get_current_user(
+            session, settings, request.headers["authorization"]
+        )
+    if not raw:
+        fail("unauthorized", "Authentication required.", 401)
+    user = current_web_user(session, raw)
+    if user is None:
+        fail("unauthorized", "Authentication required.", 401)
+    if (
+        request.method not in ("GET", "HEAD", "OPTIONS")
+        and request.headers.get("origin") != settings.frontend_public_origin
+    ):
+        fail("invalid_origin", "Invalid request origin.", 403)
+    return user
+
+
+CurrentUser = Annotated[User, Depends(evaluation_user)]
+
+
+def evaluation_permission(permission: Permission):
+    async def authorize(tenant_id: UUID, user: CurrentUser, session: DatabaseSession):
+        async def access():
+            return await asyncio.to_thread(
+                require_tenant, session, user.id, tenant_id, permission=permission
+            )
+
+        return access
+
+    return authorize
+
+
 ManagerRubric = Annotated[
-    TenantAuthorization, Depends(require_permission(Permission.MANAGE_RUBRICS))
+    TenantAuthorization, Depends(evaluation_permission(Permission.MANAGE_RUBRICS))
 ]
 ManagerAssignment = Annotated[
-    TenantAuthorization, Depends(require_permission(Permission.MANAGE_ASSIGNMENTS))
+    TenantAuthorization, Depends(evaluation_permission(Permission.MANAGE_ASSIGNMENTS))
 ]
 Reviewer = Annotated[
-    TenantAuthorization, Depends(require_permission(Permission.PERFORM_EVALUATIONS))
+    TenantAuthorization, Depends(evaluation_permission(Permission.PERFORM_EVALUATIONS))
+]
+PublishedReader = Annotated[
+    TenantAuthorization, Depends(evaluation_permission(Permission.READ_TENANT))
 ]
 
 
@@ -93,10 +141,11 @@ class Criterion(BaseModel):
     model_config = ConfigDict(extra="forbid")
     key: str = Field(min_length=1, max_length=80, pattern=r"^[a-zA-Z][a-zA-Z0-9_]*$")
     label: str = Field(min_length=1, max_length=255)
-    kind: Literal["numeric", "pass_fail"]
+    kind: Literal["numeric", "pass_fail", "labeled"]
     weight: int = Field(gt=0, le=100)
     required: bool = True
     scale: dict[str, int] | None = None
+    options: list[dict] | None = None
     allow_na: bool = False
     allow_unable: bool = False
     require_rationale: bool = False
@@ -105,13 +154,35 @@ class Criterion(BaseModel):
     @model_validator(mode="after")
     def check_scale(self):
         if self.kind == "numeric":
-            if self.scale is None or set(self.scale) != {"min", "max", "step"}:
+            if (
+                self.options is not None
+                or self.scale is None
+                or set(self.scale) != {"min", "max", "step"}
+            ):
                 raise ValueError("Numeric criterion requires min, max and step")
             lo, hi, step = (self.scale[k] for k in ("min", "max", "step"))
             if lo >= hi or step <= 0 or (hi - lo) % step:
                 raise ValueError("Invalid numeric scale")
-        elif self.scale is not None:
-            raise ValueError("Pass/fail criterion cannot have a scale")
+        elif self.kind == "labeled":
+            if self.scale is not None or not self.options or len(self.options) < 2:
+                raise ValueError("Labeled criterion requires at least two options")
+            ids = set()
+            for option in self.options:
+                if (
+                    set(option) - {"id", "label", "value", "description"}
+                    or not isinstance(option.get("id"), str)
+                    or not option["id"].strip()
+                    or not isinstance(option.get("label"), str)
+                    or not option["label"].strip()
+                    or type(option.get("value")) not in (int, float)
+                    or not math.isfinite(option["value"])
+                ):
+                    raise ValueError("Invalid labeled option")
+                if option["id"] in ids:
+                    raise ValueError("Duplicate labeled option ID")
+                ids.add(option["id"])
+        elif self.scale is not None or self.options is not None:
+            raise ValueError("Pass/fail criterion cannot have a scale or options")
         return self
 
 
@@ -143,6 +214,12 @@ class AssignmentCreate(BaseModel):
     rubric_version_id: UUID
     items: list[AssignItem] = Field(min_length=1, max_length=100)
 
+    @model_validator(mode="after")
+    def single_reviewer(self):
+        if len({item.reviewer_id for item in self.items}) != 1:
+            raise ValueError("An assignment has exactly one reviewer")
+        return self
+
 
 class AssignmentChange(BaseModel):
     expected_revision: int = Field(ge=1)
@@ -153,8 +230,15 @@ class AssignmentChange(BaseModel):
 class Score(BaseModel):
     model_config = ConfigDict(extra="forbid")
     criterion_key: str
-    value: int | float | Literal["pass", "fail", "not_applicable", "unable_to_verify"]
+    value: (
+        int
+        | float
+        | Literal["pass", "fail", "not_applicable", "unable_to_verify"]
+        | None
+    ) = None
     rationale: str | None = Field(default=None, max_length=4000)
+    selected_option_id: str | None = None
+    numeric_value: float | None = None
 
 
 class EvaluationWrite(BaseModel):
@@ -172,6 +256,7 @@ def rubric_view(row: Rubric) -> dict:
         "criteria": row.criteria,
         "revision": row.revision,
         "status": "draft",
+        "lifecycle_status": row.status,
         "updated_at": row.updated_at,
     }
 
@@ -206,6 +291,15 @@ def validate_criteria(criteria: list[Criterion]) -> None:
         )
 
 
+def canonical_definition(criteria: list[dict]) -> str:
+    """Compare ordered scoring definitions without metadata or timestamps."""
+    return hashlib.sha256(
+        json.dumps(
+            criteria, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()
+    ).hexdigest()
+
+
 def _create_rubric(
     session: Session, tenant_id: UUID, user_id: UUID, payload: RubricCreate
 ) -> dict:
@@ -219,6 +313,15 @@ def _create_rubric(
         created_by=user_id,
     )
     session.add(row)
+    record_event(
+        session,
+        action="rubric.create",
+        resource_type="rubric",
+        resource_id=row.id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        status="success",
+    )
     try:
         session.commit()
     except IntegrityError:
@@ -243,6 +346,16 @@ async def list_rubrics(
 
     def read():
         query = select(Rubric).where(Rubric.tenant_id == tenant_id)
+        published_exists = exists(
+            select(RubricVersion.id).where(
+                RubricVersion.tenant_id == Rubric.tenant_id,
+                RubricVersion.rubric_id == Rubric.id,
+            )
+        )
+        if status == "published":
+            query = query.where(published_exists)
+        elif status == "draft":
+            query = query.where(~published_exists)
         if search:
             query = query.where(
                 func.lower(Rubric.name).contains(search.strip().lower())
@@ -292,9 +405,15 @@ async def read_rubric(
 
 
 def _patch_rubric(
-    session: Session, tenant_id: UUID, rubric_id: UUID, payload: RubricPatch
+    session: Session,
+    tenant_id: UUID,
+    rubric_id: UUID,
+    payload: RubricPatch,
+    user_id: UUID,
 ) -> dict:
     row = get_row(session, Rubric, tenant_id, rubric_id, lock=True)
+    if row.status == "archived":
+        fail("rubric_archived", "Archived rubric cannot be edited.", 409)
     if row.revision != payload.expected_revision:
         fail("stale_revision", "Rubric changed. Reload it.", 412)
     if payload.name is not None:
@@ -304,6 +423,15 @@ def _patch_rubric(
     if payload.criteria is not None:
         row.criteria = [c.model_dump() for c in payload.criteria]
     row.revision += 1
+    record_event(
+        session,
+        action="rubric.update",
+        resource_type="rubric",
+        resource_id=row.id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        status="success",
+    )
     try:
         session.commit()
     except IntegrityError:
@@ -317,12 +445,13 @@ async def patch_rubric(
     tenant_id: UUID,
     rubric_id: UUID,
     payload: RubricPatch,
+    user: CurrentUser,
     access: ManagerRubric,
     session: DatabaseSession,
 ):
     await access()
     return await asyncio.to_thread(
-        _patch_rubric, session, tenant_id, rubric_id, payload
+        _patch_rubric, session, tenant_id, rubric_id, payload, user.id
     )
 
 
@@ -332,12 +461,68 @@ def _publish(
     rubric_id: UUID,
     user_id: UUID,
     payload: PublishRequest,
+    idempotency_key: str | None = None,
 ) -> dict:
+    request_hash = hashlib.sha256(str(payload.expected_revision).encode()).hexdigest()
+    key_hash = (
+        hashlib.sha256(idempotency_key.encode()).hexdigest()
+        if idempotency_key
+        else None
+    )
     row = get_row(session, Rubric, tenant_id, rubric_id, lock=True)
+    if key_hash:
+        replay = session.execute(
+            text(
+                "SELECT request_hash, version_id "
+                "FROM evalforge.rubric_publish_idempotency "
+                "WHERE tenant_id=:tenant AND rubric_id=:rubric AND key_hash=:key"
+            ),
+            {"tenant": tenant_id, "rubric": rubric_id, "key": key_hash},
+        ).one_or_none()
+        if replay:
+            if replay.request_hash != request_hash:
+                fail(
+                    "idempotency_conflict",
+                    "Idempotency key was used with another request.",
+                    409,
+                )
+            return version_view(
+                get_row(session, RubricVersion, tenant_id, replay.version_id)
+            ), False
+    if row.status == "archived":
+        fail("rubric_archived", "Archived rubric cannot be published.", 409)
     if row.revision != payload.expected_revision:
         fail("stale_revision", "Rubric changed. Reload it.", 412)
     criteria = [Criterion.model_validate(c) for c in row.criteria]
     validate_criteria(criteria)
+    latest = session.scalar(
+        select(RubricVersion)
+        .where(
+            RubricVersion.tenant_id == tenant_id, RubricVersion.rubric_id == rubric_id
+        )
+        .order_by(RubricVersion.version.desc())
+        .limit(1)
+    )
+    if latest is not None and canonical_definition(
+        latest.criteria
+    ) == canonical_definition(row.criteria):
+        if key_hash:
+            session.execute(
+                text(
+                    "INSERT INTO evalforge.rubric_publish_idempotency "
+                    "(tenant_id,rubric_id,key_hash,request_hash,version_id) "
+                    "VALUES (:tenant,:rubric,:key,:request,:version)"
+                ),
+                {
+                    "tenant": tenant_id,
+                    "rubric": rubric_id,
+                    "key": key_hash,
+                    "request": request_hash,
+                    "version": latest.id,
+                },
+            )
+            session.commit()
+        return version_view(latest), False
     version_number = (
         session.scalar(
             select(func.coalesce(func.max(RubricVersion.version), 0)).where(
@@ -358,6 +543,22 @@ def _publish(
         published_by=user_id,
     )
     session.add(version)
+    session.flush()
+    if key_hash:
+        session.execute(
+            text(
+                "INSERT INTO evalforge.rubric_publish_idempotency "
+                "(tenant_id,rubric_id,key_hash,request_hash,version_id) "
+                "VALUES (:tenant,:rubric,:key,:request,:version)"
+            ),
+            {
+                "tenant": tenant_id,
+                "rubric": rubric_id,
+                "key": key_hash,
+                "request": request_hash,
+                "version": version.id,
+            },
+        )
     row.revision += 1
     record_event(
         session,
@@ -369,7 +570,7 @@ def _publish(
         status="success",
     )
     session.commit()
-    return version_view(version)
+    return version_view(version), True
 
 
 @router.post("/rubrics/{rubric_id}/publish", status_code=201)
@@ -380,11 +581,15 @@ async def publish_rubric(
     user: CurrentUser,
     access: ManagerRubric,
     session: DatabaseSession,
+    response: Response,
+    idempotency_key: Annotated[str | None, Header(max_length=255)] = None,
 ):
     await access()
-    return await asyncio.to_thread(
-        _publish, session, tenant_id, rubric_id, user.id, payload
+    result, created = await asyncio.to_thread(
+        _publish, session, tenant_id, rubric_id, user.id, payload, idempotency_key
     )
+    response.status_code = 201 if created else 200
+    return result
 
 
 @router.get("/rubrics/{rubric_id}/versions/{version}")
@@ -393,10 +598,10 @@ async def read_rubric_version(
     rubric_id: UUID,
     version: int,
     user: CurrentUser,
-    access: Reviewer,
+    access: PublishedReader,
     session: DatabaseSession,
 ):
-    context = await access()
+    await access()
 
     def read():
         row = session.scalar(
@@ -408,25 +613,128 @@ async def read_rubric_version(
         )
         if row is None:
             fail("not_found", "Resource not found.", 404)
-        if not has_permission(context.role, Permission.MANAGE_RUBRICS):
-            own = session.scalar(
-                select(EvaluationTask.id)
-                .join(
-                    EvaluationAssignment,
-                    EvaluationAssignment.id == EvaluationTask.assignment_id,
-                )
-                .where(
-                    EvaluationTask.tenant_id == tenant_id,
-                    EvaluationTask.reviewer_id == user.id,
-                    EvaluationAssignment.rubric_version_id == row.id,
-                )
-                .limit(1)
-            )
-            if own is None:
-                fail("not_found", "Resource not found.", 404)
         return version_view(row)
 
     return await asyncio.to_thread(read)
+
+
+@router.get("/published-rubrics")
+async def list_published_rubrics(
+    tenant_id: UUID,
+    access: PublishedReader,
+    session: DatabaseSession,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    cursor: str | None = None,
+):
+    await access()
+    offset = cursor_offset(cursor, offset)
+
+    def read():
+        latest = (
+            select(
+                RubricVersion.rubric_id, func.max(RubricVersion.version).label("latest")
+            )
+            .where(RubricVersion.tenant_id == tenant_id)
+            .group_by(RubricVersion.rubric_id)
+            .subquery()
+        )
+        query = (
+            select(RubricVersion)
+            .join(
+                latest,
+                (RubricVersion.rubric_id == latest.c.rubric_id)
+                & (RubricVersion.version == latest.c.latest),
+            )
+            .where(RubricVersion.tenant_id == tenant_id)
+            .order_by(RubricVersion.name, RubricVersion.rubric_id)
+        )
+        rows, next_cursor = page_with_cursor(query, session, limit, offset)
+        return {
+            "items": [version_view(row) for row in rows],
+            "next_cursor": next_cursor,
+        }
+
+    return await asyncio.to_thread(read)
+
+
+@router.get("/rubrics/{rubric_id}/versions")
+async def list_rubric_versions(
+    tenant_id: UUID,
+    rubric_id: UUID,
+    access: PublishedReader,
+    session: DatabaseSession,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    await access()
+
+    def read():
+        query = (
+            select(RubricVersion)
+            .where(
+                RubricVersion.tenant_id == tenant_id,
+                RubricVersion.rubric_id == rubric_id,
+            )
+            .order_by(RubricVersion.version.desc())
+        )
+        rows, next_cursor = page_with_cursor(query, session, limit, offset)
+        return {
+            "items": [version_view(row) for row in rows],
+            "next_cursor": next_cursor,
+        }
+
+    return await asyncio.to_thread(read)
+
+
+@router.post("/rubrics/{rubric_id}/archive")
+async def archive_rubric(
+    tenant_id: UUID,
+    rubric_id: UUID,
+    user: CurrentUser,
+    access: ManagerRubric,
+    session: DatabaseSession,
+):
+    await access()
+
+    def archive():
+        row = get_row(session, Rubric, tenant_id, rubric_id, lock=True)
+        if row.status == "archived":
+            return rubric_view(row)
+        active = session.scalar(
+            select(EvaluationAssignment.id)
+            .join(
+                RubricVersion,
+                EvaluationAssignment.rubric_version_id == RubricVersion.id,
+            )
+            .where(
+                EvaluationAssignment.tenant_id == tenant_id,
+                RubricVersion.rubric_id == rubric_id,
+                EvaluationAssignment.status == "open",
+            )
+            .limit(1)
+        )
+        if active is not None:
+            fail(
+                "RUBRIC_HAS_ACTIVE_ASSIGNMENTS",
+                "Cancel or complete active assignments before archiving.",
+                409,
+            )
+        row.status = "archived"
+        row.revision += 1
+        record_event(
+            session,
+            action="rubric.archive",
+            resource_type="rubric",
+            resource_id=row.id,
+            tenant_id=tenant_id,
+            user_id=user.id,
+            status="success",
+        )
+        session.commit()
+        return rubric_view(row)
+
+    return await asyncio.to_thread(archive)
 
 
 def neutral_label(position: int) -> str:
@@ -440,6 +748,7 @@ def neutral_label(position: int) -> str:
 def admin_task(row: EvaluationTask) -> dict:
     return {
         "id": row.id,
+        "assignment_id": row.assignment_id,
         "response_id": row.response_id,
         "reviewer_id": row.reviewer_id,
         "state": row.state,
@@ -449,19 +758,111 @@ def admin_task(row: EvaluationTask) -> dict:
     }
 
 
+def assignment_counts(session: Session, tenant_id: UUID, assignment_id: UUID) -> dict:
+    tasks = list(
+        session.scalars(
+            select(EvaluationTask.id).where(
+                EvaluationTask.tenant_id == tenant_id,
+                EvaluationTask.assignment_id == assignment_id,
+                EvaluationTask.state.in_(["pending", "submitted"]),
+            )
+        )
+    )
+    submitted = (
+        session.scalar(
+            select(func.count())
+            .select_from(EvaluationSubmission)
+            .where(
+                EvaluationSubmission.tenant_id == tenant_id,
+                EvaluationSubmission.task_id.in_(tasks),
+            )
+        )
+        if tasks
+        else 0
+    )
+    return {
+        "task_count": len(tasks),
+        "submitted_count": submitted or 0,
+        "completion_percent": round(100 * (submitted or 0) / len(tasks), 1)
+        if tasks
+        else 0.0,
+    }
+
+
+def derived_assignment_status(row: EvaluationAssignment, counts: dict) -> str:
+    if row.status == "cancelled":
+        return "cancelled"
+    if counts["task_count"] and counts["task_count"] == counts["submitted_count"]:
+        return "completed"
+    return "open"
+
+
+def assignment_request_hash(payload: AssignmentCreate) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            {
+                "run_id": str(payload.run_id),
+                "rubric_version_id": str(payload.rubric_version_id),
+                "items": sorted(
+                    (str(i.response_id), str(i.reviewer_id)) for i in payload.items
+                ),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+
+
 def _create_assignment(
-    session: Session, tenant_id: UUID, user_id: UUID, payload: AssignmentCreate
+    session: Session,
+    tenant_id: UUID,
+    user_id: UUID,
+    payload: AssignmentCreate,
+    idempotency_key: str | None = None,
 ) -> dict:
+    key_hash = (
+        hashlib.sha256(idempotency_key.encode()).hexdigest()
+        if idempotency_key
+        else None
+    )
+    body_hash = assignment_request_hash(payload)
+    # Serialize same-tenant creation and replay checks, including concurrent retries.
+    from app.db.models import Tenant
+
+    session.scalar(select(Tenant.id).where(Tenant.id == tenant_id).with_for_update())
+    if key_hash:
+        replay = session.scalar(
+            select(EvaluationAssignment).where(
+                EvaluationAssignment.tenant_id == tenant_id,
+                EvaluationAssignment.created_by == user_id,
+                EvaluationAssignment.idempotency_key_hash == key_hash,
+            )
+        )
+        if replay:
+            if replay.idempotency_payload_hash != body_hash:
+                fail(
+                    "idempotency_conflict",
+                    "Key was reused with different content.",
+                    409,
+                )
+            return {
+                "id": replay.id,
+                "created_at": replay.created_at,
+                "task_count": replay.initial_task_count,
+            }
     version = get_row(session, RubricVersion, tenant_id, payload.rubric_version_id)
+    rubric = get_row(session, Rubric, tenant_id, version.rubric_id, lock=True)
+    if rubric.status == "archived":
+        fail("rubric_archived", "Archived rubric cannot be assigned.", 409)
     if len({i.response_id for i in payload.items}) != len(payload.items):
         fail("duplicate_response", "A response appears twice.", 422)
     # Validate run through the tenant-scoped snapshot relation.
-    from app.db.models.epic2 import ExperimentRun
-
     if (
         session.scalar(
             select(ExperimentRun.id).where(
-                ExperimentRun.tenant_id == tenant_id, ExperimentRun.id == payload.run_id
+                ExperimentRun.tenant_id == tenant_id,
+                ExperimentRun.id == payload.run_id,
+                ExperimentRun.status == "completed",
             )
         )
         is None
@@ -473,8 +874,11 @@ def _create_assignment(
         run_id=payload.run_id,
         rubric_version_id=version.id,
         status="open",
+        initial_task_count=len(payload.items),
         revision=1,
         created_by=user_id,
+        idempotency_key_hash=key_hash,
+        idempotency_payload_hash=body_hash if key_hash else None,
     )
     session.add(assignment)
     tasks = []
@@ -523,6 +927,7 @@ def _create_assignment(
             tenant_id=tenant_id,
             assignment_id=assignment.id,
             response_id=response.id,
+            rubric_version_id=version.id,
             reviewer_id=item.reviewer_id,
             state="pending",
             presentation_ordinal=position,
@@ -548,7 +953,7 @@ def _create_assignment(
     except IntegrityError:
         session.rollback()
         fail(
-            "duplicate_assignment",
+            "assignment_conflict",
             "A response already has an active or submitted review.",
             409,
         )
@@ -559,6 +964,117 @@ def _create_assignment(
     }
 
 
+@router.get("/evaluation-eligible-responses")
+async def eligible_responses(
+    tenant_id: UUID,
+    access: ManagerAssignment,
+    session: DatabaseSession,
+    run_id: UUID | None = None,
+    rubric_version_id: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    cursor: str | None = None,
+):
+    await access()
+    offset = cursor_offset(cursor, offset)
+
+    def read():
+        if rubric_version_id:
+            get_row(session, RubricVersion, tenant_id, rubric_version_id)
+        reserved = exists(
+            select(EvaluationTask.id).where(
+                EvaluationTask.tenant_id == tenant_id,
+                EvaluationTask.response_id == ModelResponse.id,
+                EvaluationTask.state.in_(["pending", "submitted"]),
+                EvaluationTask.rubric_version_id == rubric_version_id
+                if rubric_version_id
+                else True,
+            )
+        )
+        query = (
+            select(ModelResponse)
+            .join(
+                ExperimentRun,
+                (ExperimentRun.id == ModelResponse.experiment_run_id)
+                & (ExperimentRun.tenant_id == ModelResponse.tenant_id),
+            )
+            .where(
+                ModelResponse.tenant_id == tenant_id,
+                ModelResponse.status == "completed",
+                ModelResponse.response_text.is_not(None),
+                func.length(func.trim(ModelResponse.response_text)) > 0,
+                ExperimentRun.status == "completed",
+                ~reserved,
+            )
+        )
+        if run_id:
+            query = query.where(ModelResponse.experiment_run_id == run_id)
+        rows, next_cursor = page_with_cursor(
+            query.order_by(ModelResponse.created_at, ModelResponse.id),
+            session,
+            limit,
+            offset,
+        )
+        return {
+            "items": [
+                {
+                    "response_id": row.id,
+                    "run_id": row.experiment_run_id,
+                    "dataset_item_id": session.scalar(
+                        select(ExperimentRunItem.dataset_item_id).where(
+                            ExperimentRunItem.tenant_id == tenant_id,
+                            ExperimentRunItem.id == row.experiment_run_item_id,
+                        )
+                    ),
+                    "outcome": row.status,
+                    "eligible": True,
+                    "ineligibility_reason": None,
+                }
+                for row in rows
+            ],
+            "next_cursor": next_cursor,
+        }
+
+    return await asyncio.to_thread(read)
+
+
+@router.get("/evaluation-reviewers")
+async def evaluation_reviewers(
+    tenant_id: UUID,
+    access: ManagerAssignment,
+    session: DatabaseSession,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    cursor: str | None = None,
+):
+    await access()
+    offset = cursor_offset(cursor, offset)
+
+    def read():
+        rows = session.execute(
+            select(Membership.user_id, Role.name)
+            .join(Role, Role.id == Membership.role_id)
+            .where(
+                Membership.tenant_id == tenant_id,
+                Membership.status == "active",
+                Role.name.in_(["owner", "admin", "evaluator"]),
+            )
+            .order_by(Membership.user_id)
+            .limit(limit + 1)
+            .offset(offset)
+        ).all()
+        next_cursor = (
+            base64.urlsafe_b64encode(str(offset + limit).encode()).decode()
+            if len(rows) > limit else None
+        )
+        return {
+            "items": [{"user_id": uid, "role": role} for uid, role in rows[:limit]],
+            "next_cursor": next_cursor,
+        }
+
+    return await asyncio.to_thread(read)
+
+
 @router.post("/evaluation-assignments", status_code=201)
 async def create_assignment(
     tenant_id: UUID,
@@ -566,10 +1082,11 @@ async def create_assignment(
     user: CurrentUser,
     access: ManagerAssignment,
     session: DatabaseSession,
+    idempotency_key: Annotated[str | None, Header(max_length=255)] = None,
 ):
     await access()
     return await asyncio.to_thread(
-        _create_assignment, session, tenant_id, user.id, payload
+        _create_assignment, session, tenant_id, user.id, payload, idempotency_key
     )
 
 
@@ -579,6 +1096,7 @@ async def list_assignments(
     access: ManagerAssignment,
     session: DatabaseSession,
     status: Literal["open", "completed", "cancelled"] | None = None,
+    reviewer_id: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
     offset: Annotated[int, Query(ge=0)] = 0,
     cursor: str | None = None,
@@ -590,8 +1108,50 @@ async def list_assignments(
         query = select(EvaluationAssignment).where(
             EvaluationAssignment.tenant_id == tenant_id
         )
-        if status:
-            query = query.where(EvaluationAssignment.status == status)
+        active_task = exists(
+            select(EvaluationTask.id).where(
+                EvaluationTask.tenant_id == tenant_id,
+                EvaluationTask.assignment_id == EvaluationAssignment.id,
+                EvaluationTask.state.in_(["pending", "submitted"]),
+            )
+        )
+        missing_submission = exists(
+            select(EvaluationTask.id).where(
+                EvaluationTask.tenant_id == tenant_id,
+                EvaluationTask.assignment_id == EvaluationAssignment.id,
+                EvaluationTask.state.in_(["pending", "submitted"]),
+                ~exists(
+                    select(EvaluationSubmission.id).where(
+                        EvaluationSubmission.tenant_id == tenant_id,
+                        EvaluationSubmission.task_id == EvaluationTask.id,
+                    )
+                ),
+            )
+        )
+        if status == "cancelled":
+            query = query.where(EvaluationAssignment.status == "cancelled")
+        elif status == "completed":
+            query = query.where(
+                EvaluationAssignment.status != "cancelled",
+                active_task,
+                ~missing_submission,
+            )
+        elif status == "open":
+            query = query.where(
+                EvaluationAssignment.status != "cancelled",
+                ~active_task | missing_submission,
+            )
+        if reviewer_id:
+            query = query.where(
+                exists(
+                    select(EvaluationTask.id).where(
+                        EvaluationTask.tenant_id == tenant_id,
+                        EvaluationTask.assignment_id == EvaluationAssignment.id,
+                        EvaluationTask.reviewer_id == reviewer_id,
+                        EvaluationTask.state.in_(["pending", "submitted"]),
+                    )
+                )
+            )
         rows, next_value = page_with_cursor(
             query.order_by(
                 EvaluationAssignment.created_at.desc(), EvaluationAssignment.id
@@ -606,13 +1166,88 @@ async def list_assignments(
                     "id": row.id,
                     "run_id": row.run_id,
                     "rubric_version_id": row.rubric_version_id,
-                    "status": row.status,
+                    "reviewer_id": session.scalar(
+                        select(EvaluationTask.reviewer_id)
+                        .where(
+                            EvaluationTask.tenant_id == tenant_id,
+                            EvaluationTask.assignment_id == row.id,
+                            EvaluationTask.state.in_(["pending", "submitted"]),
+                        )
+                        .order_by(EvaluationTask.presentation_ordinal)
+                        .limit(1)
+                    ),
+                    "status": derived_assignment_status(
+                        row, assignment_counts(session, tenant_id, row.id)
+                    ),
                     "revision": row.revision,
                     "created_at": row.created_at,
+                    **assignment_counts(session, tenant_id, row.id),
                 }
                 for row in rows
             ],
             "next_cursor": next_value,
+        }
+
+    return await asyncio.to_thread(read)
+
+
+@router.get("/evaluation-progress")
+async def evaluation_progress(
+    tenant_id: UUID,
+    access: ManagerAssignment,
+    session: DatabaseSession,
+    reviewer_id: UUID | None = None,
+    rubric_version_id: UUID | None = None,
+    run_id: UUID | None = None,
+):
+    await access()
+
+    def read():
+        submitted = exists(
+            select(EvaluationSubmission.id).where(
+                EvaluationSubmission.tenant_id == tenant_id,
+                EvaluationSubmission.task_id == EvaluationTask.id,
+            )
+        )
+        query = (
+            select(EvaluationTask.reviewer_id, submitted.label("done"))
+            .join(
+                EvaluationAssignment,
+                (EvaluationAssignment.id == EvaluationTask.assignment_id)
+                & (EvaluationAssignment.tenant_id == EvaluationTask.tenant_id),
+            )
+            .where(
+                EvaluationTask.tenant_id == tenant_id,
+                EvaluationTask.state.in_(["pending", "submitted"]),
+            )
+        )
+        if reviewer_id:
+            query = query.where(EvaluationTask.reviewer_id == reviewer_id)
+        if rubric_version_id:
+            query = query.where(
+                EvaluationAssignment.rubric_version_id == rubric_version_id
+            )
+        if run_id:
+            query = query.where(EvaluationAssignment.run_id == run_id)
+        rows = session.execute(query).all()
+        by_reviewer: dict[UUID, dict] = {}
+        for reviewer, done in rows:
+            group = by_reviewer.setdefault(
+                reviewer,
+                {"reviewer_id": reviewer, "total_tasks": 0, "submitted_tasks": 0},
+            )
+            group["total_tasks"] += 1
+            group["submitted_tasks"] += int(done)
+        total = len(rows)
+        completed = sum(int(done) for _, done in rows)
+        return {
+            "total_tasks": total,
+            "submitted_tasks": completed,
+            "remaining_tasks": total - completed,
+            "completion_percent": round(100 * completed / total, 1) if total else 0.0,
+            "by_reviewer": sorted(
+                by_reviewer.values(), key=lambda group: str(group["reviewer_id"])
+            ),
         }
 
     return await asyncio.to_thread(read)
@@ -643,9 +1278,16 @@ async def read_assignment(
             "id": a.id,
             "run_id": a.run_id,
             "rubric_version_id": a.rubric_version_id,
-            "status": a.status,
+            "reviewer_id": next(
+                (t.reviewer_id for t in tasks if t.state in ("pending", "submitted")),
+                None,
+            ),
+            "status": derived_assignment_status(
+                a, assignment_counts(session, tenant_id, a.id)
+            ),
             "revision": a.revision,
             "tasks": [admin_task(t) for t in tasks],
+            **assignment_counts(session, tenant_id, a.id),
         }
 
     return await asyncio.to_thread(read)
@@ -659,21 +1301,31 @@ def _change_assignment(
     actor_id: UUID,
     task_id: UUID | None = None,
 ) -> dict:
+    locked_task = (
+        get_row(session, EvaluationTask, tenant_id, task_id, lock=True)
+        if task_id is not None
+        else None
+    )
+    if task_id is None:
+        pending_tasks = list(
+            session.scalars(
+                select(EvaluationTask)
+                .where(
+                    EvaluationTask.tenant_id == tenant_id,
+                    EvaluationTask.assignment_id == assignment_id,
+                    EvaluationTask.state == "pending",
+                )
+                .order_by(EvaluationTask.id)
+                .with_for_update()
+            )
+        )
     a = get_row(session, EvaluationAssignment, tenant_id, assignment_id, lock=True)
     if a.revision != payload.expected_revision:
         fail("stale_revision", "Assignment changed. Reload it.", 412)
     if task_id is None:
         if a.status != "open":
             fail("invalid_state", "Assignment is not open.", 409)
-        for task in session.scalars(
-            select(EvaluationTask)
-            .where(
-                EvaluationTask.tenant_id == tenant_id,
-                EvaluationTask.assignment_id == a.id,
-                EvaluationTask.state == "pending",
-            )
-            .with_for_update()
-        ):
+        for task in pending_tasks:
             task.state = "cancelled"
             task.closed_at = datetime.now(timezone.utc)
         a.status = "cancelled"
@@ -689,7 +1341,17 @@ def _change_assignment(
         )
         session.commit()
         return {"id": a.id, "status": a.status, "revision": a.revision}
-    task = get_row(session, EvaluationTask, tenant_id, task_id, lock=True)
+    task = locked_task
+    if (
+        session.scalar(
+            select(EvaluationSubmission.id).where(
+                EvaluationSubmission.tenant_id == tenant_id,
+                EvaluationSubmission.task_id == task.id,
+            )
+        )
+        is not None
+    ):
+        fail("already_submitted", "Task has already been submitted.", 409)
     if task.assignment_id != a.id or task.state != "pending":
         fail("invalid_state", "Task cannot be reassigned.", 409)
     if payload.reviewer_id is None:
@@ -706,36 +1368,47 @@ def _change_assignment(
     )
     if member is None:
         fail("invalid_reviewer", "Reviewer is not an active evaluator.", 422)
-    task.state = "reassigned"
-    task.closed_at = datetime.now(timezone.utc)
-    session.flush()
-    replacement = EvaluationTask(
+    previous_reviewer = task.reviewer_id
+    draft = session.scalar(
+        select(EvaluationDraft).where(
+            EvaluationDraft.tenant_id == tenant_id,
+            EvaluationDraft.task_id == task.id,
+        )
+    )
+    if draft is not None:
+        session.delete(draft)
+    new_assignment = EvaluationAssignment(
         id=uuid4(),
         tenant_id=tenant_id,
-        assignment_id=a.id,
-        response_id=task.response_id,
-        reviewer_id=payload.reviewer_id,
-        state="pending",
-        presentation_ordinal=task.presentation_ordinal,
-        neutral_label=task.neutral_label,
+        run_id=a.run_id,
+        rubric_version_id=a.rubric_version_id,
+        status="open",
+        initial_task_count=1,
         revision=1,
-        prompt=task.prompt,
-        context=task.context,
-        response_text=task.response_text,
+        created_by=actor_id,
     )
-    session.add(replacement)
+    session.add(new_assignment)
+    session.flush()
+    task.assignment_id = new_assignment.id
+    task.reviewer_id = payload.reviewer_id
+    task.revision += 1
     a.revision += 1
     record_event(
         session,
         action="evaluation_assignment.reassign",
         resource_type="evaluation_task",
-        resource_id=replacement.id,
+        resource_id=task.id,
         tenant_id=tenant_id,
         user_id=actor_id,
         status="success",
+        metadata={
+            "old_reviewer_id": str(previous_reviewer),
+            "new_reviewer_id": str(payload.reviewer_id),
+            "reassignment_reason": payload.reason,
+        },
     )
     session.commit()
-    return admin_task(replacement)
+    return admin_task(task)
 
 
 @router.post("/evaluation-assignments/{assignment_id}/cancel")
@@ -769,12 +1442,14 @@ async def reassign_task(
     )
 
 
-def blind_summary(task: EvaluationTask, version: RubricVersion) -> dict:
+def blind_summary(
+    task: EvaluationTask, version: RubricVersion, *, status: str | None = None
+) -> dict:
     return {
         "task_id": task.id,
         "assignment_id": task.assignment_id,
         "neutral_label": task.neutral_label,
-        "status": task.state,
+        "status": status or task.state,
         "rubric": {"id": version.id, "name": version.name, "version": version.version},
         "updated_at": task.created_at,
     }
@@ -785,9 +1460,14 @@ def blind_detail(
     version: RubricVersion,
     draft: EvaluationDraft | None = None,
     total: int = 1,
+    submission: EvaluationSubmission | None = None,
 ) -> dict:
     result = {
-        **blind_summary(task, version),
+        **blind_summary(
+            task,
+            version,
+            status="submitted" if submission else "in_progress" if draft else "pending",
+        ),
         "position": task.presentation_ordinal,
         "total": total,
         "prompt": task.prompt,
@@ -802,6 +1482,13 @@ def blind_detail(
             "feedback": draft.feedback,
             "revision": draft.revision,
             "updated_at": draft.updated_at,
+        }
+    if submission is not None:
+        result["submission"] = {
+            "id": submission.id,
+            "criteria": submission.scores,
+            "feedback": submission.feedback,
+            "submitted_at": submission.submitted_at,
         }
     return result
 
@@ -841,19 +1528,33 @@ async def queue_summary(
     await access()
 
     def read():
-        rows = session.execute(
-            select(EvaluationTask.state, func.count())
-            .where(
-                EvaluationTask.tenant_id == tenant_id,
-                EvaluationTask.reviewer_id == user.id,
+        base = select(EvaluationTask.id).where(
+            EvaluationTask.tenant_id == tenant_id,
+            EvaluationTask.reviewer_id == user.id,
+            EvaluationTask.state.in_(["pending", "submitted"]),
+        )
+        submitted = exists(
+            select(EvaluationSubmission.id).where(
+                EvaluationSubmission.tenant_id == tenant_id,
+                EvaluationSubmission.task_id == EvaluationTask.id,
             )
-            .group_by(EvaluationTask.state)
-        ).all()
-        counts = dict(rows)
-        return {
-            "pending": counts.get("pending", 0),
-            "submitted": counts.get("submitted", 0),
-            "in_progress": session.scalar(
+        )
+        total = session.scalar(select(func.count()).select_from(base.subquery())) or 0
+        completed = (
+            session.scalar(
+                select(func.count())
+                .select_from(EvaluationTask)
+                .where(
+                    EvaluationTask.tenant_id == tenant_id,
+                    EvaluationTask.reviewer_id == user.id,
+                    EvaluationTask.state.in_(["pending", "submitted"]),
+                    submitted,
+                )
+            )
+            or 0
+        )
+        in_progress = (
+            session.scalar(
                 select(func.count())
                 .select_from(EvaluationDraft)
                 .join(EvaluationTask, EvaluationTask.id == EvaluationDraft.task_id)
@@ -861,9 +1562,15 @@ async def queue_summary(
                     EvaluationDraft.tenant_id == tenant_id,
                     EvaluationTask.reviewer_id == user.id,
                     EvaluationTask.state == "pending",
+                    ~submitted,
                 )
             )
-            or 0,
+            or 0
+        )
+        return {
+            "pending": total - completed - in_progress,
+            "submitted": completed,
+            "in_progress": in_progress,
         }
 
     return await asyncio.to_thread(read)
@@ -875,7 +1582,7 @@ async def queue_tasks(
     user: CurrentUser,
     access: Reviewer,
     session: DatabaseSession,
-    status: Literal["pending", "submitted"] | None = None,
+    status: Literal["pending", "in_progress", "submitted"] | None = None,
     rubric_id: UUID | None = None,
     search: str | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
@@ -886,13 +1593,29 @@ async def queue_tasks(
     offset = cursor_offset(cursor, offset)
 
     def read():
+        submitted = exists(
+            select(EvaluationSubmission.id).where(
+                EvaluationSubmission.tenant_id == tenant_id,
+                EvaluationSubmission.task_id == EvaluationTask.id,
+            )
+        )
+        has_draft = exists(
+            select(EvaluationDraft.id).where(
+                EvaluationDraft.tenant_id == tenant_id,
+                EvaluationDraft.task_id == EvaluationTask.id,
+            )
+        )
         query = select(EvaluationTask).where(
             EvaluationTask.tenant_id == tenant_id,
             EvaluationTask.reviewer_id == user.id,
             EvaluationTask.state.in_(["pending", "submitted"]),
         )
-        if status:
-            query = query.where(EvaluationTask.state == status)
+        if status == "submitted":
+            query = query.where(submitted)
+        elif status == "in_progress":
+            query = query.where(~submitted, has_draft)
+        elif status == "pending":
+            query = query.where(~submitted, ~has_draft)
         if rubric_id or search:
             query = query.join(
                 EvaluationAssignment,
@@ -917,10 +1640,38 @@ async def queue_tasks(
             limit,
             offset,
         )
-        return {
-            "items": [blind_summary(t, task_version(session, t)) for t in tasks],
-            "next_cursor": next_value,
-        }
+        items = []
+        for task in tasks:
+            has_submission = (
+                session.scalar(
+                    select(EvaluationSubmission.id).where(
+                        EvaluationSubmission.tenant_id == tenant_id,
+                        EvaluationSubmission.task_id == task.id,
+                    )
+                )
+                is not None
+            )
+            has_draft = (
+                session.scalar(
+                    select(EvaluationDraft.id).where(
+                        EvaluationDraft.tenant_id == tenant_id,
+                        EvaluationDraft.task_id == task.id,
+                    )
+                )
+                is not None
+            )
+            items.append(
+                blind_summary(
+                    task,
+                    task_version(session, task),
+                    status="submitted"
+                    if has_submission
+                    else "in_progress"
+                    if has_draft
+                    else "pending",
+                )
+            )
+        return {"items": items, "next_cursor": next_value}
 
     return await asyncio.to_thread(read)
 
@@ -957,7 +1708,13 @@ async def read_task(
             )
             or 1
         )
-        return blind_detail(task, task_version(session, task), draft, total)
+        submission = session.scalar(
+            select(EvaluationSubmission).where(
+                EvaluationSubmission.tenant_id == tenant_id,
+                EvaluationSubmission.task_id == task_id,
+            )
+        )
+        return blind_detail(task, task_version(session, task), draft, total, submission)
 
     return await asyncio.to_thread(read)
 
@@ -976,16 +1733,24 @@ def validate_scores(
                 fail("validation_error", "Required score is missing.", 422)
             continue
         value = score.value
+        if score.numeric_value is not None:
+            fail("validation_error", "Numeric mapping is assigned by the server.", 422)
         if value == "not_applicable":
-            valid = criterion["allow_na"]
+            valid = criterion["allow_na"] and score.selected_option_id is None
         elif value == "unable_to_verify":
-            valid = criterion["allow_unable"]
+            valid = criterion["allow_unable"] and score.selected_option_id is None
         elif criterion["kind"] == "pass_fail":
-            valid = value in ("pass", "fail")
+            valid = value in ("pass", "fail") and score.selected_option_id is None
+        elif criterion["kind"] == "labeled":
+            valid = value is None and any(
+                o["id"] == score.selected_option_id for o in criterion["options"]
+            )
         else:
             scale = criterion["scale"]
             valid = (
-                type(value) in (int, float)
+                score.selected_option_id is None
+                and value is not None
+                and type(value) in (int, float)
                 and scale["min"] <= value <= scale["max"]
                 and (value - scale["min"]) % scale["step"] == 0
             )
@@ -995,6 +1760,22 @@ def validate_scores(
             and not (score.rationale or "").strip()
         ):
             fail("validation_error", "Score or rationale is invalid.", 422)
+
+
+def stored_scores(version: RubricVersion, scores: list[Score]) -> list[dict]:
+    criteria = {c["key"]: c for c in version.criteria}
+    result = []
+    for score in scores:
+        item = score.model_dump(exclude_none=True)
+        criterion = criteria[score.criterion_key]
+        if criterion["kind"] == "labeled" and score.selected_option_id:
+            option = next(
+                o for o in criterion["options"] if o["id"] == score.selected_option_id
+            )
+            item["numeric_value"] = option["value"]
+            item["score_type"] = "labeled"
+        result.append(item)
+    return result
 
 
 def _save_draft(
@@ -1029,7 +1810,7 @@ def _save_draft(
             revision=0,
         )
         session.add(draft)
-    draft.scores = [s.model_dump() for s in payload.criteria]
+    draft.scores = stored_scores(version, payload.criteria)
     draft.feedback = payload.feedback
     draft.revision += 1
     session.commit()
@@ -1096,7 +1877,7 @@ def _submit(
         tenant_id=tenant_id,
         task_id=task_id,
         author_id=user_id,
-        scores=[s.model_dump() for s in payload.criteria],
+        scores=stored_scores(version, payload.criteria),
         feedback=payload.feedback,
         idempotency_key_hash=key_hash,
         body_hash=body_hash,

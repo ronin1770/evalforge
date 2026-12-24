@@ -41,6 +41,7 @@ class Rubric(UUIDPrimaryKeyMixin, Base):
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
     criteria: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, default=list
     )
@@ -102,6 +103,14 @@ class EvaluationAssignment(UUIDPrimaryKeyMixin, Base):
             ondelete="RESTRICT",
         ),
         UniqueConstraint("tenant_id", "id", name="uq_evaluation_assignments_tenant_id"),
+        Index(
+            "uq_evaluation_assignment_idempotency",
+            "tenant_id",
+            "created_by",
+            "idempotency_key_hash",
+            unique=True,
+            postgresql_where=text("idempotency_key_hash IS NOT NULL"),
+        ),
     )
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey(f"{S}.tenants.id"), nullable=False
@@ -111,6 +120,9 @@ class EvaluationAssignment(UUIDPrimaryKeyMixin, Base):
         UUID(as_uuid=True), nullable=False
     )
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="open")
+    initial_task_count: Mapped[int | None] = mapped_column(Integer)
+    idempotency_key_hash: Mapped[str | None] = mapped_column(String(64))
+    idempotency_payload_hash: Mapped[str | None] = mapped_column(String(64))
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_by: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey(f"{S}.users.id"), nullable=False
@@ -133,11 +145,17 @@ class EvaluationTask(UUIDPrimaryKeyMixin, Base):
             [f"{S}.model_responses.tenant_id", f"{S}.model_responses.id"],
             ondelete="RESTRICT",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "rubric_version_id"],
+            [f"{S}.rubric_versions.tenant_id", f"{S}.rubric_versions.id"],
+            ondelete="RESTRICT",
+        ),
         UniqueConstraint("tenant_id", "id", name="uq_evaluation_tasks_tenant_id"),
         Index(
             "uq_evaluation_tasks_current_response",
             "tenant_id",
             "response_id",
+            "rubric_version_id",
             unique=True,
             postgresql_where=text("state IN ('pending','submitted')"),
         ),
@@ -166,6 +184,9 @@ class EvaluationTask(UUIDPrimaryKeyMixin, Base):
     )
     assignment_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     response_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    rubric_version_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
     reviewer_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey(f"{S}.users.id"), nullable=False
     )
