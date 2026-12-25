@@ -54,6 +54,8 @@ const blankCriterion = (): Criterion => ({
   require_rationale: false,
   guidance: '',
 });
+const actionButton =
+  'rounded-lg border border-[var(--border)] bg-[var(--panel)] px-3 py-2 hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-50';
 
 export function ServerRubricApp({
   tenantId,
@@ -133,7 +135,11 @@ export function ServerRubricApp({
     queueMicrotask(() => void load());
   }, [load]);
   function fail(cause: unknown) {
-    setError(errorMessage(cause));
+    setError(
+      cause instanceof ApiError && cause.code === 'invalid_rubric'
+        ? 'Criteria must have unique keys and weights totaling 100 before publishing.'
+        : errorMessage(cause),
+    );
     setConflict(cause instanceof ApiError && cause.kind === 'conflict');
   }
   async function create() {
@@ -151,24 +157,28 @@ export function ServerRubricApp({
       setBusy(false);
     }
   }
+  async function saveDraft(current: Rubric): Promise<Rubric> {
+    const next = await evaluationRequest<Rubric>(
+      tenantId,
+      `rubrics/${encodeURIComponent(id)}`,
+      {
+        ...jsonRequest('POST', {
+          name,
+          description,
+          criteria,
+          expected_revision: current.revision,
+        }),
+        method: 'PATCH',
+      },
+    );
+    setRubric(next);
+    return next;
+  }
   async function save() {
     if (!rubric) return;
     setBusy(true);
     try {
-      const next = await evaluationRequest<Rubric>(
-        tenantId,
-        `rubrics/${encodeURIComponent(id)}`,
-        {
-          ...jsonRequest('POST', {
-            name,
-            description,
-            criteria,
-            expected_revision: rubric.revision,
-          }),
-          method: 'PATCH',
-        },
-      );
-      setRubric(next);
+      await saveDraft(rubric);
       setError('');
       setConflict(false);
     } catch (cause) {
@@ -181,12 +191,13 @@ export function ServerRubricApp({
     if (!rubric) return;
     setBusy(true);
     try {
+      const saved = kind === 'publish' ? await saveDraft(rubric) : rubric;
       await evaluationRequest(
         tenantId,
         `rubrics/${encodeURIComponent(id)}/${kind}`,
         jsonRequest(
           'POST',
-          kind === 'publish' ? { expected_revision: rubric.revision } : {},
+          kind === 'publish' ? { expected_revision: saved.revision } : {},
           kind === 'publish' ? crypto.randomUUID() : undefined,
         ),
       );
@@ -355,30 +366,45 @@ export function ServerRubricApp({
                   </label>
                 </div>
               ))}
-              <button
-                disabled={busy}
-                onClick={() =>
-                  setCriteria([...criteria, { ...blankCriterion(), weight: 1 }])
-                }
-              >
-                Add criterion
-              </button>{' '}
-              <button disabled={busy} onClick={() => void save()}>
-                Save draft
-              </button>{' '}
-              <button
-                disabled={
-                  busy ||
-                  !criteria.every((c) => c.label.trim()) ||
-                  criteria.reduce((sum, c) => sum + c.weight, 0) !== 100
-                }
-                onClick={() => void action('publish')}
-              >
-                Publish saved draft
-              </button>{' '}
-              <button disabled={busy} onClick={() => void action('archive')}>
-                Archive
-              </button>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  className={actionButton}
+                  disabled={busy}
+                  onClick={() =>
+                    setCriteria([
+                      ...criteria,
+                      { ...blankCriterion(), weight: 1 },
+                    ])
+                  }
+                >
+                  Add criterion
+                </button>
+                <button
+                  className={actionButton}
+                  disabled={busy}
+                  onClick={() => void save()}
+                >
+                  Save draft
+                </button>
+                <button
+                  className={actionButton}
+                  disabled={
+                    busy ||
+                    !criteria.every((c) => c.label.trim()) ||
+                    criteria.reduce((sum, c) => sum + c.weight, 0) !== 100
+                  }
+                  onClick={() => void action('publish')}
+                >
+                  Publish saved draft
+                </button>
+                <button
+                  className={actionButton}
+                  disabled={busy}
+                  onClick={() => void action('archive')}
+                >
+                  Archive
+                </button>
+              </div>
             </div>
           )}
           <h3 className="font-bold">Published version history</h3>

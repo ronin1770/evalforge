@@ -16,12 +16,15 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.audit import record_event
 from app.core.config import Settings, get_settings
+from app.core.environment_providers import environment_key, require_environment
+from app.core.exceptions import ApplicationError
 from app.core.logging import configure_logging
 from app.db.models import (
     ExperimentRun,
     ExperimentRunItem,
     ExperimentRunModel,
     Membership,
+    ModelProvider,
     ModelResponse,
     ProviderConfiguration,
     User,
@@ -110,6 +113,14 @@ def _validated_outcome(
 
 class LeaseLost(Exception):
     """The worker no longer owns the run."""
+
+
+class EnvironmentSettingUnavailable(AdapterError):
+    """A fixed, server-authored setting error safe for run results."""
+
+    def __init__(self, error: ApplicationError):
+        super().__init__(AdapterErrorCode.AUTHENTICATION_ERROR)
+        self.message = error.message
 
 
 class Worker:
@@ -275,6 +286,22 @@ class Worker:
             )
             if configuration is None:
                 raise AdapterError(AdapterErrorCode.AUTHENTICATION_ERROR)
+            if configuration.credential_source == "environment":
+                provider = session.scalar(
+                    select(ModelProvider.name).where(
+                        ModelProvider.id == configuration.provider_id
+                    )
+                )
+                from app.model_adapters.registry import normalize_provider
+
+                normalized = normalize_provider(provider) if provider else ""
+                try:
+                    require_environment(self.settings, normalized)
+                    return environment_key(self.settings, normalized)
+                except ApplicationError as exc:
+                    raise EnvironmentSettingUnavailable(exc) from None
+                except KeyError:
+                    raise AdapterError(AdapterErrorCode.AUTHENTICATION_ERROR) from None
             try:
                 return configuration.get_credentials(self.settings)
             except (ValueError, RuntimeError):

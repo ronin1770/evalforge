@@ -5,14 +5,16 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.api.v1.authorization import (
     TENANT_ACCESS_RESPONSES,
+    BrowserCurrentUser,
     CurrentUser,
     DatabaseSession,
     TenantAuthorization,
+    require_browser_permission,
     require_permission,
 )
 from app.tenancy.experiments import (
@@ -31,11 +33,16 @@ router = APIRouter(
     responses=TENANT_ACCESS_RESPONSES,
 )
 Reader = Annotated[
-    TenantAuthorization, Depends(require_permission(Permission.READ_IDENTITY_RESULTS))
+    TenantAuthorization,
+    Depends(require_browser_permission(Permission.READ_IDENTITY_RESULTS)),
 ]
 Editor = Annotated[
     TenantAuthorization,
     Depends(require_permission(Permission.MANAGE_EXPERIMENTS, for_update=True)),
+]
+BrowserEditor = Annotated[
+    TenantAuthorization,
+    Depends(require_browser_permission(Permission.MANAGE_EXPERIMENTS, for_update=True)),
 ]
 Name = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)
@@ -94,14 +101,17 @@ class ExperimentResponse(BaseModel):
 @router.post("", response_model=ExperimentResponse, status_code=201)
 async def create(
     payload: CreateExperiment,
-    user: CurrentUser,
-    access: Editor,
+    request: Request,
+    user: BrowserCurrentUser,
+    access: BrowserEditor,
     session: DatabaseSession,
 ) -> dict:
     context = await access()
 
     def operation():
-        experiment = create_experiment(session, context, user.id, payload.model_dump())
+        experiment = create_experiment(
+            session, context, user.id, payload.model_dump(), request.app.state.settings
+        )
         return experiment_detail(session, context, experiment)
 
     return await asyncio.to_thread(operation)
@@ -142,8 +152,9 @@ async def retrieve(
 async def update(
     experiment_id: UUID,
     payload: UpdateExperiment,
-    user: CurrentUser,
-    access: Editor,
+    request: Request,
+    user: BrowserCurrentUser,
+    access: BrowserEditor,
     session: DatabaseSession,
 ) -> dict:
     context = await access()
@@ -155,6 +166,7 @@ async def update(
             user.id,
             experiment_id,
             payload.model_dump(exclude_unset=True),
+            request.app.state.settings,
         )
         return experiment_detail(session, context, experiment)
 
@@ -163,7 +175,10 @@ async def update(
 
 @router.delete("/{experiment_id}", status_code=204)
 async def delete(
-    experiment_id: UUID, user: CurrentUser, access: Editor, session: DatabaseSession
+    experiment_id: UUID,
+    user: CurrentUser,
+    access: Editor,
+    session: DatabaseSession,
 ) -> Response:
     await asyncio.to_thread(
         delete_experiment, session, await access(), user.id, experiment_id

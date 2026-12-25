@@ -162,6 +162,12 @@ def update_configuration(
     settings: Settings,
 ) -> ProviderConfiguration:
     configuration = get_configuration(session, context, configuration_id, lock=True)
+    if configuration.credential_source == "environment":
+        raise ApplicationError(
+            "Environment-backed configuration is operator managed.",
+            code="provider_configuration_operator_managed",
+            status_code=409,
+        )
     provider_name = session.scalar(
         select(ModelProvider.name).where(ModelProvider.id == configuration.provider_id)
     )
@@ -230,6 +236,12 @@ def delete_configuration(
     session: Session, context: TenantContext, user_id: UUID, configuration_id: UUID
 ) -> None:
     configuration = get_configuration(session, context, configuration_id, lock=True)
+    if configuration.credential_source == "environment":
+        raise ApplicationError(
+            "Environment-backed configuration is operator managed.",
+            code="provider_configuration_operator_managed",
+            status_code=409,
+        )
     referenced = session.scalar(
         tenant_scoped(
             select(ExperimentModel.id).where(

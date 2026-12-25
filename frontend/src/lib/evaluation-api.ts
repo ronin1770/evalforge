@@ -93,7 +93,8 @@ export async function evaluationRequest<T>(
     error.requestId = response.headers.get('x-request-id') ?? undefined;
     if (response.status === 429)
       error.retryAfter = retryDelay(response.headers.get('retry-after'), 0);
-    console.error('Evaluation API failure', {
+    const log = response.status >= 500 ? console.error : console.warn;
+    log('Evaluation API failure', {
       operation: method,
       status: response.status,
       category: error.kind,

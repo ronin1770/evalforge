@@ -109,7 +109,10 @@ class ProviderConfiguration(UUIDPrimaryKeyMixin, TimestampMixin, TenantOwned, Ba
             "tenant_id", "name", name="uq_provider_configurations_tenant_name"
         ),
         CheckConstraint(
-            "octet_length(encrypted_credentials) > 0", name="credentials_present"
+            "(credential_source = 'stored' AND encrypted_credentials IS NOT NULL "
+            "AND octet_length(encrypted_credentials) > 0) OR "
+            "(credential_source = 'environment' AND encrypted_credentials IS NULL)",
+            name="credential_source_valid",
         ),
         CheckConstraint(
             "model IS NULL OR length(btrim(model)) > 0", name="model_nonblank"
@@ -136,7 +139,10 @@ class ProviderConfiguration(UUIDPrimaryKeyMixin, TimestampMixin, TenantOwned, Ba
     max_output_tokens: Mapped[int | None] = mapped_column(Integer)
     timeout_seconds: Mapped[float | None] = mapped_column(Float)
     is_active: Mapped[bool] = mapped_column(nullable=False, server_default=text("true"))
-    encrypted_credentials: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    credential_source: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="stored"
+    )
+    encrypted_credentials: Mapped[bytes | None] = mapped_column(LargeBinary)
     key_version: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="1"
     )

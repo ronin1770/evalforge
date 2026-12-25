@@ -360,6 +360,68 @@ psql --host 127.0.0.1 --username evalforge_migrator \
 
 ### Experiment execution worker
 
+For server-managed provider credentials, set `GEMINI_API_KEY` and
+`GEMINI_MODEL`, `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL`, or
+`OPENAI_API_KEY` and `OPENAI_MODEL` in both the API and worker process
+environments. Use the deployment secret store for keys; never place real keys
+in the repository or frontend environment. The worker resolves an environment
+key when it executes a run, so rotate a key by updating both environments,
+restarting or reloading both processes, and verifying a run. Stored provider
+configurations continue to use their encrypted database credentials.
+
+After applying migration `20261225_0017`, grant one tenant access with the
+migrator login (no key is accepted by the command):
+
+```bash
+python -m scripts.provision_environment_provider TENANT_UUID google
+python -m scripts.provision_environment_provider TENANT_UUID anthropic --max-output-tokens 1024
+python -m scripts.provision_environment_provider TENANT_UUID openai
+```
+
+Repeat the command to refresh an environment-backed configuration's model.
+Pass `--inactive` to disable it or `--active` to re-enable it; omitting either
+flag preserves the status of an existing configuration.
+Anthropic uses 1024 as the default `max_output_tokens` when the option is omitted.
+The command remains available for operational recovery.
+
+After migration `20261225_0018`, automatic provisioning is restricted to tenants
+whose operator-controlled `environment_providers_enabled` flag is true. The flag
+defaults to false for existing and new tenants and is absent from tenant APIs.
+An authorized database operator can opt a tenant in using the migrator login:
+
+```sql
+BEGIN;
+SET LOCAL ROLE evalforge_owner;
+SELECT set_config('evalforge.tenant_id', 'TENANT_UUID', true);
+UPDATE evalforge.tenants
+SET environment_providers_enabled = true
+WHERE id = 'TENANT_UUID';
+COMMIT;
+```
+
+Run this explicit job once after migrations and provider settings are deployed,
+and whenever provider model settings or tenant eligibility change:
+
+```bash
+python -m scripts.reconcile_environment_providers
+```
+
+The job needs `MIGRATION_DATABASE_URL` and the same provider key/model pairs as
+the API and worker. It attempts eligible tenants independently, preserves
+configuration IDs and inactive states, and can be rerun safely, including after
+a failed deployment. A nonzero exit means at least one tenant failed; failures
+are logged and audited without credentials. Tenant creation commits before any
+eligible provider provisioning attempt, so a temporary provisioning failure does
+not fail onboarding. The deployment runner should invoke the command as one
+controlled job, not in each API process. The existing tenant-specific experiment
+worker identity is still required before end-to-end execution; provision it using
+the command below.
+Existing experiment associations and run snapshots retain their copied model
+name. To use a refreshed model, create a new experiment selecting that
+configuration. Tenant users cannot edit or delete these operator-managed
+configurations through the API. Provision the experiment worker identity for
+the tenant as described below before executing runs.
+
 P2-11 uses committed `pending` runs as its durable PostgreSQL queue. Before
 applying migration `20261217_0011`, rerun `scripts/create_roles.sql` as the
 PostgreSQL administrator and `scripts/init_database.sql` as the provisioner to

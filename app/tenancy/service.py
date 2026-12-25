@@ -1,5 +1,6 @@
 """Tenant writes and their transaction boundaries."""
 
+import logging
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
@@ -11,7 +12,13 @@ from app.audit import record_event, record_outcome
 from app.core.exceptions import ApplicationError
 from app.db.models import Membership, Role, Tenant
 from app.db.tenant_context import set_tenant
+from app.tenancy.environment_provider_provisioning import (
+    provision_eligible_tenant,
+    record_provisioning_failure,
+)
 from app.tenancy.permissions import MembershipRole
+
+LOGGER = logging.getLogger(__name__)
 
 
 def create_tenant(
@@ -55,6 +62,14 @@ def create_tenant(
                     status_code=409,
                 ) from None
         raise
+    if tenant.environment_providers_enabled:
+        try:
+            provision_eligible_tenant(tenant.id)
+        except Exception:
+            LOGGER.error(
+                "Environment provider onboarding failed for tenant %s", tenant.id
+            )
+            record_provisioning_failure(tenant.id)
     return tenant
 
 

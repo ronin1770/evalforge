@@ -22,6 +22,7 @@ from app.api.v1.authorization import (
     CurrentUser,
     DatabaseSession,
     TenantAuthorization,
+    require_browser_permission,
     require_permission,
 )
 from app.db.models import ModelProvider, ProviderConfiguration
@@ -43,6 +44,10 @@ router = APIRouter(
 Manager = Annotated[
     TenantAuthorization,
     Depends(require_permission(Permission.MANAGE_EXPERIMENTS)),
+]
+BrowserManager = Annotated[
+    TenantAuthorization,
+    Depends(require_browser_permission(Permission.MANAGE_EXPERIMENTS)),
 ]
 Editor = Annotated[
     TenantAuthorization,
@@ -139,6 +144,7 @@ class ConfigurationResponse(BaseModel):
     tenant_id: UUID
     name: str
     provider: str
+    credential_source: str
     model: str | None
     temperature: float | None
     max_output_tokens: int | None
@@ -158,6 +164,7 @@ def _safe(session, configuration: ProviderConfiguration) -> dict[str, Any]:
         "tenant_id": configuration.tenant_id,
         "name": configuration.name,
         "provider": normalize_provider(provider) if provider else "unknown",
+        "credential_source": configuration.credential_source,
         "model": configuration.model,
         "temperature": configuration.temperature,
         "max_output_tokens": configuration.max_output_tokens,
@@ -199,7 +206,7 @@ async def create(
 
 @router.get("", response_model=list[ConfigurationResponse])
 async def list_all(
-    access: Manager,
+    access: BrowserManager,
     session: DatabaseSession,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,

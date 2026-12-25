@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Cookie, Depends, Header, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import exists, func, select, text
 from sqlalchemy.exc import IntegrityError
@@ -20,12 +20,8 @@ from app.api.v1.authorization import (
     DatabaseSession,
     TenantAuthorization,
 )
-from app.api.v1.web_auth import COOKIE
 from app.audit import record_event
-from app.auth.csrf import valid_csrf
-from app.auth.dependencies import get_current_user, get_request_settings
-from app.auth.web_session import current_web_user
-from app.core.config import Settings
+from app.auth.browser_api import browser_api_user
 from app.core.exceptions import ApplicationError
 from app.db.models import Membership, Role, User
 from app.db.models.epic2 import ExperimentRun, ExperimentRunItem, ModelResponse
@@ -37,41 +33,13 @@ from app.db.models.evaluation import (
     Rubric,
     RubricVersion,
 )
-from app.db.session import get_async_db_session
 from app.tenancy.access import require_tenant
 from app.tenancy.permissions import Permission
 
 router = APIRouter(prefix="/tenants/{tenant_id}", tags=["human-evaluations"])
 
 
-async def evaluation_user(
-    request: Request,
-    session: Annotated[Session, Depends(get_async_db_session)],
-    settings: Annotated[Settings, Depends(get_request_settings)],
-    raw: Annotated[str | None, Cookie(alias=COOKIE)] = None,
-) -> User:
-    if request.headers.get("authorization"):
-        return await get_current_user(
-            session, settings, request.headers["authorization"]
-        )
-    if not raw:
-        fail("unauthorized", "Authentication required.", 401)
-    user = current_web_user(session, raw)
-    if user is None:
-        fail("unauthorized", "Authentication required.", 401)
-    if (
-        request.method not in ("GET", "HEAD", "OPTIONS")
-        and request.headers.get("origin") != settings.frontend_public_origin
-    ):
-        fail("invalid_origin", "Invalid request origin.", 403)
-    if request.method not in ("GET", "HEAD", "OPTIONS") and not valid_csrf(
-        raw, request.headers.get("x-csrf-token"), settings
-    ):
-        fail("invalid_csrf", "Invalid CSRF token.", 403)
-    return user
-
-
-CurrentUser = Annotated[User, Depends(evaluation_user)]
+CurrentUser = Annotated[User, Depends(browser_api_user)]
 
 
 def evaluation_permission(permission: Permission):

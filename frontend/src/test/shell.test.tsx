@@ -4,6 +4,7 @@ import { Shell } from '../components/shell';
 import type { VerifiedContext } from '../lib/tenant';
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: vi.fn(), refresh: vi.fn() }),
+  usePathname: () => '/t/a/queue',
 }));
 afterEach(cleanup);
 const context: VerifiedContext = {
@@ -38,6 +39,7 @@ describe('shell', () => {
       0,
     );
     expect(screen.queryByText('Assignments')).toBeNull();
+    expect(screen.queryByText('Experiments')).toBeNull();
   });
   it('toggles theme', () => {
     const { container } = render(

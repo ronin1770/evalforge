@@ -10,10 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from app.api.v1.authorization import (
     TENANT_ACCESS_RESPONSES,
-    CurrentUser,
+    BrowserCurrentUser,
     DatabaseSession,
     TenantAuthorization,
-    require_permission,
+    require_browser_permission,
 )
 from app.db.models import Dataset
 from app.tenancy.datasets import (
@@ -32,11 +32,12 @@ router = APIRouter(
     responses=TENANT_ACCESS_RESPONSES,
 )
 Reader = Annotated[
-    TenantAuthorization, Depends(require_permission(Permission.READ_EXPERIMENTS))
+    TenantAuthorization,
+    Depends(require_browser_permission(Permission.READ_EXPERIMENTS)),
 ]
 Editor = Annotated[
     TenantAuthorization,
-    Depends(require_permission(Permission.MANAGE_EXPERIMENTS, for_update=True)),
+    Depends(require_browser_permission(Permission.MANAGE_EXPERIMENTS, for_update=True)),
 ]
 Name = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)
@@ -78,7 +79,10 @@ class DatasetResponse(BaseModel):
 
 @router.post("", response_model=DatasetResponse, status_code=status.HTTP_201_CREATED)
 async def create(
-    payload: CreateDataset, user: CurrentUser, access: Editor, session: DatabaseSession
+    payload: CreateDataset,
+    user: BrowserCurrentUser,
+    access: Editor,
+    session: DatabaseSession,
 ) -> Dataset:
     context = await access()
     return await asyncio.to_thread(
@@ -114,7 +118,7 @@ async def retrieve(
 async def update(
     dataset_id: UUID,
     payload: UpdateDataset,
-    user: CurrentUser,
+    user: BrowserCurrentUser,
     access: Editor,
     session: DatabaseSession,
 ) -> Dataset:
@@ -130,7 +134,7 @@ async def update(
 
 @router.post("/{dataset_id}/archive", response_model=DatasetResponse)
 async def archive(
-    dataset_id: UUID, user: CurrentUser, access: Editor, session: DatabaseSession
+    dataset_id: UUID, user: BrowserCurrentUser, access: Editor, session: DatabaseSession
 ) -> Dataset:
     return await asyncio.to_thread(
         set_dataset_status, session, await access(), user.id, dataset_id, "archived"
@@ -139,7 +143,7 @@ async def archive(
 
 @router.post("/{dataset_id}/restore", response_model=DatasetResponse)
 async def restore(
-    dataset_id: UUID, user: CurrentUser, access: Editor, session: DatabaseSession
+    dataset_id: UUID, user: BrowserCurrentUser, access: Editor, session: DatabaseSession
 ) -> Dataset:
     return await asyncio.to_thread(
         set_dataset_status, session, await access(), user.id, dataset_id, "active"
@@ -148,7 +152,7 @@ async def restore(
 
 @router.delete("/{dataset_id}", status_code=204)
 async def delete(
-    dataset_id: UUID, user: CurrentUser, access: Editor, session: DatabaseSession
+    dataset_id: UUID, user: BrowserCurrentUser, access: Editor, session: DatabaseSession
 ) -> Response:
     await asyncio.to_thread(
         delete_dataset, session, await access(), user.id, dataset_id

@@ -10,10 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.api.v1.authorization import (
     TENANT_ACCESS_RESPONSES,
-    CurrentUser,
+    BrowserCurrentUser,
     DatabaseSession,
     TenantAuthorization,
-    require_permission,
+    require_browser_permission,
 )
 from app.db.models import DatasetItem
 from app.tenancy.dataset_items import (
@@ -31,11 +31,12 @@ router = APIRouter(
     responses=TENANT_ACCESS_RESPONSES,
 )
 Reader = Annotated[
-    TenantAuthorization, Depends(require_permission(Permission.READ_EXPERIMENTS))
+    TenantAuthorization,
+    Depends(require_browser_permission(Permission.READ_EXPERIMENTS)),
 ]
 Editor = Annotated[
     TenantAuthorization,
-    Depends(require_permission(Permission.MANAGE_EXPERIMENTS, for_update=True)),
+    Depends(require_browser_permission(Permission.MANAGE_EXPERIMENTS, for_update=True)),
 ]
 
 
@@ -94,7 +95,7 @@ class ItemResponse(BaseModel):
 async def create(
     dataset_id: UUID,
     payload: CreateItem,
-    user: CurrentUser,
+    user: BrowserCurrentUser,
     access: Editor,
     session: DatabaseSession,
 ) -> DatasetItem:
@@ -131,7 +132,7 @@ async def update(
     dataset_id: UUID,
     item_id: UUID,
     payload: UpdateItem,
-    user: CurrentUser,
+    user: BrowserCurrentUser,
     access: Editor,
     session: DatabaseSession,
 ) -> DatasetItem:
@@ -150,7 +151,7 @@ async def update(
 async def delete(
     dataset_id: UUID,
     item_id: UUID,
-    user: CurrentUser,
+    user: BrowserCurrentUser,
     access: Editor,
     session: DatabaseSession,
 ) -> Response:

@@ -23,8 +23,11 @@ export const destinations: readonly Destination[] = [
     roles: ['owner', 'admin', 'viewer'],
   },
   { label: 'Datasets', slug: 'datasets', roles: all },
-  { label: 'Experiments', slug: 'experiments', roles: all },
-  { label: 'Runs', slug: 'runs', roles: all },
+  {
+    label: 'Experiments',
+    slug: 'experiments',
+    roles: ['owner', 'admin', 'viewer'],
+  },
   { label: 'Settings', slug: 'settings', roles: managers },
 ];
 export const destinationsFor = (role: Role) =>

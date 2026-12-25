@@ -1,12 +1,14 @@
 """Tenant-scoped experiment execution snapshots and read APIs."""
 
+from datetime import timedelta
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from app.audit import record_event
+from app.core.config import Settings
 from app.core.exceptions import ApplicationError
 from app.db.models import (
     Dataset,
@@ -19,6 +21,7 @@ from app.db.models import (
     ModelResponse,
 )
 from app.model_adapters.contracts import ModelRequest
+from app.model_adapters.errors import SAFE_MESSAGES, AdapterErrorCode
 from app.tenancy.access import TenantContext, tenant_scoped
 from app.tenancy.experiments import _configurations, get_experiment
 
@@ -53,11 +56,28 @@ def create_run(
     experiment_id: UUID,
     max_combinations: int,
     default_timeout_seconds: float,
+    settings: Settings | None = None,
 ) -> ExperimentRun:
     experiment = get_experiment(session, context, experiment_id, lock=True)
     if experiment.status != "active":
         raise ApplicationError(
             "Experiment is not active.", code="experiment_not_active", status_code=409
+        )
+    active_run = session.scalar(
+        tenant_scoped(
+            select(ExperimentRun.id).where(
+                ExperimentRun.experiment_id == experiment_id,
+                ExperimentRun.status.in_(("pending", "running")),
+            ),
+            ExperimentRun,
+            context,
+        ).limit(1)
+    )
+    if active_run is not None:
+        raise ApplicationError(
+            "An execution is already active.",
+            code="experiment_run_active",
+            status_code=409,
         )
     dataset = session.scalar(
         tenant_scoped(
@@ -112,7 +132,7 @@ def create_run(
     configurations = {
         c.id: c
         for c in _configurations(
-            session, context, [m.provider_configuration_id for m in models]
+            session, context, [m.provider_configuration_id for m in models], settings
         )
     }
     run = ExperimentRun(
@@ -176,6 +196,32 @@ def create_run(
                 parameters=parameters,
             )
         )
+    session.flush()
+    accepted_at = session.scalar(select(func.clock_timestamp()))
+    latest_trigger = session.scalar(
+        tenant_scoped(
+            select(ExperimentRun.created_at)
+            .where(
+                ExperimentRun.experiment_id == experiment_id,
+                ExperimentRun.id != run.id,
+            )
+            .order_by(ExperimentRun.created_at.desc(), ExperimentRun.id.desc())
+            .limit(1),
+            ExperimentRun,
+            context,
+        )
+    )
+    if latest_trigger is not None and accepted_at < latest_trigger + timedelta(
+        seconds=5
+    ):
+        session.rollback()
+        raise ApplicationError(
+            "Wait five seconds before starting another execution.",
+            code="experiment_run_too_soon",
+            status_code=409,
+        )
+    run.created_at = accepted_at
+    run.updated_at = accepted_at
     record_event(
         session,
         action="experiment_run.create",
@@ -209,6 +255,22 @@ def list_runs(
                 context,
             )
         )
+    )
+
+
+def count_runs(session: Session, context: TenantContext, experiment_id: UUID) -> int:
+    get_experiment(session, context, experiment_id)
+    return (
+        session.scalar(
+            tenant_scoped(
+                select(func.count())
+                .select_from(ExperimentRun)
+                .where(ExperimentRun.experiment_id == experiment_id),
+                ExperimentRun,
+                context,
+            )
+        )
+        or 0
     )
 
 
@@ -306,3 +368,161 @@ def get_result(
             "Result not found.", code="result_not_found", status_code=404
         )
     return rows[0]
+
+
+def list_combinations(
+    session: Session,
+    context: TenantContext,
+    experiment_id: UUID,
+    run_id: UUID,
+    limit: int,
+    offset: int,
+    experiment_model_id: UUID | None = None,
+    status: str | None = None,
+) -> dict:
+    """Page over the immutable item/model grid, including absent responses."""
+    get_run(session, context, experiment_id, run_id)
+    query = (
+        select(ExperimentRunItem, ExperimentRunModel, ModelResponse)
+        .select_from(ExperimentRunItem)
+        .join(
+            ExperimentRunModel,
+            and_(
+                ExperimentRunModel.tenant_id == ExperimentRunItem.tenant_id,
+                ExperimentRunModel.experiment_run_id
+                == ExperimentRunItem.experiment_run_id,
+            ),
+        )
+        .outerjoin(
+            ModelResponse,
+            and_(
+                ModelResponse.tenant_id == ExperimentRunItem.tenant_id,
+                ModelResponse.experiment_run_id == ExperimentRunItem.experiment_run_id,
+                ModelResponse.experiment_run_item_id == ExperimentRunItem.id,
+                ModelResponse.experiment_run_model_id == ExperimentRunModel.id,
+            ),
+        )
+        .where(ExperimentRunItem.experiment_run_id == run_id)
+    )
+    query = tenant_scoped(query, ExperimentRunItem, context)
+    if experiment_model_id is not None:
+        query = query.where(
+            ExperimentRunModel.experiment_model_id == experiment_model_id
+        )
+    if status is not None:
+        if status == "pending":
+            query = query.where(
+                (ModelResponse.id.is_(None)) | (ModelResponse.status == "pending")
+            )
+        else:
+            query = query.where(ModelResponse.status == status)
+    total = (
+        session.scalar(
+            select(func.count()).select_from(query.order_by(None).subquery())
+        )
+        or 0
+    )
+    rows = session.execute(
+        query.order_by(
+            ExperimentRunItem.ordinal,
+            ExperimentRunItem.id,
+            ExperimentRunModel.id,
+        )
+        .limit(limit)
+        .offset(offset)
+    )
+    return {
+        "items": [
+            {
+                "dataset_item_id": item.dataset_item_id,
+                "experiment_run_item_id": item.id,
+                "ordinal": item.ordinal,
+                "prompt": item.prompt,
+                "context": item.context,
+                "reference_response": item.reference_response,
+                "experiment_model_id": model.experiment_model_id,
+                "experiment_run_model_id": model.id,
+                "provider_configuration_id": model.provider_configuration_id,
+                "provider_name": model.provider_name,
+                "model_name": model.model_name,
+                "status": response.status if response else "pending",
+                "response_text": response.response_text if response else None,
+                "input_tokens": response.input_tokens if response else None,
+                "output_tokens": response.output_tokens if response else None,
+                "total_tokens": response.total_tokens if response else None,
+                "attempt_count": response.attempt_count if response else 0,
+                "error_code": (
+                    response.error_code
+                    if response
+                    and response.error_code in AdapterErrorCode._value2member_map_
+                    else "unknown_error"
+                    if response and response.status == "failed"
+                    else None
+                ),
+                "error_message": (
+                    SAFE_MESSAGES[AdapterErrorCode(response.error_code)]
+                    if response
+                    and response.error_code in AdapterErrorCode._value2member_map_
+                    else "Execution failed."
+                    if response and response.status == "failed"
+                    else None
+                ),
+            }
+            for item, model, response in rows
+        ],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+def run_summary(
+    session: Session, context: TenantContext, experiment_id: UUID, run_id: UUID
+) -> dict:
+    get_run(session, context, experiment_id, run_id)
+    models = list(
+        session.execute(
+            tenant_scoped(
+                select(
+                    ExperimentRunModel.experiment_model_id,
+                    ExperimentRunModel.provider_configuration_id,
+                    ExperimentRunModel.provider_name,
+                    ExperimentRunModel.model_name,
+                )
+                .where(ExperimentRunModel.experiment_run_id == run_id)
+                .order_by(ExperimentRunModel.id),
+                ExperimentRunModel,
+                context,
+            )
+        ).mappings()
+    )
+    item_count = (
+        session.scalar(
+            tenant_scoped(
+                select(func.count())
+                .select_from(ExperimentRunItem)
+                .where(ExperimentRunItem.experiment_run_id == run_id),
+                ExperimentRunItem,
+                context,
+            )
+        )
+        or 0
+    )
+    usage = session.execute(
+        tenant_scoped(
+            select(
+                func.sum(ModelResponse.input_tokens),
+                func.sum(ModelResponse.output_tokens),
+                func.sum(ModelResponse.total_tokens),
+            ).where(ModelResponse.experiment_run_id == run_id),
+            ModelResponse,
+            context,
+        )
+    ).one()
+    return {
+        "dataset_item_count": item_count,
+        "models": [dict(row) for row in models],
+        "input_tokens": usage[0],
+        "output_tokens": usage[1],
+        "total_tokens": usage[2],
+    }

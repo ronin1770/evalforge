@@ -47,7 +47,8 @@ def test_response_keys_bind_tenant_and_run():
     )
     assert ExperimentRunItem.__table__.c.prompt.nullable is False
     assert ExperimentRunModel.__table__.c.parameters.nullable is False
-    assert ProviderConfiguration.__table__.c.encrypted_credentials.nullable is False
+    assert ProviderConfiguration.__table__.c.encrypted_credentials.nullable is True
+    assert ProviderConfiguration.__table__.c.credential_source.nullable is False
 
 
 class ContextSession:

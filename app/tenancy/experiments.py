@@ -7,6 +7,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.audit import record_event
+from app.core.config import Settings, get_settings
+from app.core.environment_providers import require_environment
 from app.core.exceptions import ApplicationError
 from app.db.models import (
     Dataset,
@@ -121,7 +123,10 @@ def _associations(
 
 
 def _configurations(
-    session: Session, context: TenantContext, ids: list[UUID]
+    session: Session,
+    context: TenantContext,
+    ids: list[UUID],
+    settings: Settings | None = None,
 ) -> list[ProviderConfiguration]:
     if len(ids) != len(set(ids)):
         raise _error(
@@ -161,6 +166,10 @@ def _configurations(
                 "provider_configuration_ineligible",
                 422,
             )
+        if getattr(configuration, "credential_source", "stored") == "environment":
+            require_environment(
+                settings or get_settings(), normalize_provider(provider)
+            )
         if normalize_provider(provider) == "anthropic" and (
             configuration.max_output_tokens is None
             or configuration.temperature is not None
@@ -174,9 +183,13 @@ def _configurations(
 
 
 def _replace_associations(
-    session: Session, context: TenantContext, experiment: Experiment, ids: list[UUID]
+    session: Session,
+    context: TenantContext,
+    experiment: Experiment,
+    ids: list[UUID],
+    settings: Settings | None = None,
 ) -> None:
-    configurations = _configurations(session, context, ids)
+    configurations = _configurations(session, context, ids, settings)
     existing = {
         item.provider_configuration_id: item
         for item in _associations(session, context, experiment.id)
@@ -206,7 +219,11 @@ def _replace_associations(
 
 
 def create_experiment(
-    session: Session, context: TenantContext, user_id: UUID, values: dict
+    session: Session,
+    context: TenantContext,
+    user_id: UUID,
+    values: dict,
+    settings: Settings | None = None,
 ) -> Experiment:
     _dataset(session, context, values["dataset_id"])
     experiment = Experiment(
@@ -220,7 +237,11 @@ def create_experiment(
     session.add(experiment)
     with session.no_autoflush:
         _replace_associations(
-            session, context, experiment, values.get("provider_configuration_ids", [])
+            session,
+            context,
+            experiment,
+            values.get("provider_configuration_ids", []),
+            settings,
         )
     record_event(
         session,
@@ -241,6 +262,7 @@ def update_experiment(
     user_id: UUID,
     experiment_id: UUID,
     changes: dict,
+    settings: Settings | None = None,
 ) -> Experiment:
     experiment = get_experiment(session, context, experiment_id, lock=True)
     if experiment.status == "archived":
@@ -268,7 +290,11 @@ def update_experiment(
         experiment.dataset_id = changes["dataset_id"]
     if "provider_configuration_ids" in changes:
         _replace_associations(
-            session, context, experiment, changes["provider_configuration_ids"]
+            session,
+            context,
+            experiment,
+            changes["provider_configuration_ids"],
+            settings,
         )
     for key in ("name", "description"):
         if key in changes:
@@ -295,7 +321,10 @@ def update_experiment(
         if not associations:
             raise _error("Experiment requires a model.", "experiment_models_empty", 422)
         _configurations(
-            session, context, [item.provider_configuration_id for item in associations]
+            session,
+            context,
+            [item.provider_configuration_id for item in associations],
+            settings,
         )
     if status is not None:
         experiment.status = status

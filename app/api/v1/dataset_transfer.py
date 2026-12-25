@@ -9,10 +9,10 @@ from fastapi.responses import JSONResponse, Response
 
 from app.api.v1.authorization import (
     TENANT_ACCESS_RESPONSES,
-    CurrentUser,
+    BrowserCurrentUser,
     DatabaseSession,
     TenantAuthorization,
-    require_permission,
+    require_browser_permission,
 )
 from app.audit import record_outcome
 from app.core.exceptions import ApplicationError
@@ -26,11 +26,12 @@ router = APIRouter(
     responses=TENANT_ACCESS_RESPONSES,
 )
 Reader = Annotated[
-    TenantAuthorization, Depends(require_permission(Permission.READ_EXPERIMENTS))
+    TenantAuthorization,
+    Depends(require_browser_permission(Permission.READ_EXPERIMENTS)),
 ]
 Editor = Annotated[
     TenantAuthorization,
-    Depends(require_permission(Permission.MANAGE_EXPERIMENTS, for_update=True)),
+    Depends(require_browser_permission(Permission.MANAGE_EXPERIMENTS, for_update=True)),
 ]
 
 
@@ -39,7 +40,7 @@ async def import_dataset(
     dataset_id: UUID,
     request: Request,
     file: Annotated[UploadFile, File()],
-    user: CurrentUser,
+    user: BrowserCurrentUser,
     access: Editor,
     session: DatabaseSession,
     format: Annotated[Literal["csv", "json"] | None, Query()] = None,
@@ -91,7 +92,7 @@ async def import_dataset(
 @router.get("/export")
 async def export_dataset(
     dataset_id: UUID,
-    user: CurrentUser,
+    user: BrowserCurrentUser,
     access: Reader,
     session: DatabaseSession,
     format: Literal["csv", "json"] = "csv",

@@ -32,6 +32,12 @@ class Settings(BaseSettings):
         "postgresql+psycopg://evalforge_migrator:change-me@localhost:5432/evalforge"
     )
     provider_credential_encryption_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str | None = None
+    anthropic_api_key: SecretStr | None = None
+    anthropic_model: str | None = None
+    openai_api_key: SecretStr | None = None
+    openai_model: str | None = None
     jwt_signing_key: SecretStr
     jwt_issuer: str = "evalforge"
     jwt_audience: str = "evalforge-api"

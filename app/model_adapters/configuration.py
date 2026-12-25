@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.core.environment_providers import environment_key, require_environment
 from app.core.exceptions import ApplicationError
 from app.db.models import ModelProvider, ProviderConfiguration
 from app.model_adapters.contracts import AdapterRuntimeConfig
@@ -74,14 +75,18 @@ def resolve_provider_configuration(
             code="provider_configuration_provider_unsupported",
             status_code=409,
         )
-    try:
-        credentials = configuration.get_credentials(settings)
-    except (ValueError, RuntimeError):
-        raise ApplicationError(
-            "Provider credentials are unavailable.",
-            code="provider_credentials_unavailable",
-            status_code=500,
-        ) from None
+    if configuration.credential_source == "environment":
+        require_environment(settings, normalized_provider)
+        credentials = environment_key(settings, normalized_provider)
+    else:
+        try:
+            credentials = configuration.get_credentials(settings)
+        except (ValueError, RuntimeError):
+            raise ApplicationError(
+                "Provider credentials are unavailable.",
+                code="provider_credentials_unavailable",
+                status_code=500,
+            ) from None
     return AdapterRuntimeConfig(
         provider=normalized_provider,
         credentials=SecretStr(credentials),

@@ -27,7 +27,7 @@ it('preserves status and code from a failed tenant request', async () => {
       ),
     ),
   );
-  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
   await expect(
     evaluationRequest('tenant', 'evaluation-queue/tasks'),
   ).rejects.toMatchObject({

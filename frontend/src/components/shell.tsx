@@ -5,7 +5,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { Menu, X, Moon, Sun } from 'lucide-react';
 import Link from 'next/link';
 import { useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { destinationsFor } from '@/lib/navigation';
 import { roleLabel, type VerifiedContext } from '@/lib/tenant';
 export function Shell({
@@ -18,6 +18,7 @@ export function Shell({
   children: React.ReactNode;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [dark, setDark] = useState(false);
   const [logoutError, setLogoutError] = useState('');
@@ -28,13 +29,23 @@ export function Shell({
       </main>
     );
   const items = destinationsFor(context.membership.role);
+  const tenantBase = `/t/${context.membership.tenant_id}/`;
+  const route = pathname.startsWith(tenantBase)
+    ? pathname.slice(tenantBase.length)
+    : section;
+  const current =
+    [...items]
+      .sort((a, b) => b.slug.length - a.slug.length)
+      .find(
+        (item) => route === item.slug || route.startsWith(`${item.slug}/`),
+      ) ?? items.find((item) => item.slug === section);
   const nav = (
     <nav aria-label="Workspace" className="flex flex-col gap-1">
       {items.map((item) => (
         <Link
           onClick={() => setOpen(false)}
-          aria-current={section === item.slug ? 'page' : undefined}
-          className={`rounded-lg px-3 py-2 hover:bg-black/5 ${section === item.slug ? 'font-bold underline' : ''}`}
+          aria-current={current?.slug === item.slug ? 'page' : undefined}
+          className={`rounded-lg px-3 py-2 hover:bg-black/5 ${current?.slug === item.slug ? 'font-bold underline' : ''}`}
           key={item.slug}
           href={`/t/${context.membership.tenant_id}/${item.slug}`}
         >
@@ -115,11 +126,10 @@ export function Shell({
         </aside>
         <main id="main" className="min-w-0 flex-1 p-5">
           <p className="muted text-sm">
-            {context.membership.tenant_name} /{' '}
-            {items.find((i) => i.slug === section)?.label ?? section}
+            {context.membership.tenant_name} / {current?.label ?? section}
           </p>
           <h1 className="mt-2 text-2xl font-bold">
-            {items.find((i) => i.slug === section)?.label ?? 'Workspace'}
+            {current?.label ?? 'Workspace'}
           </h1>
           <div className="mt-6">{children}</div>
         </main>

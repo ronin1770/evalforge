@@ -1,5 +1,6 @@
 """Atomic public workspace provisioning."""
 
+import logging
 import re
 import secrets
 from uuid import uuid4
@@ -13,6 +14,12 @@ from app.auth.service import EmailAlreadyRegistered, normalize_email
 from app.core.security import hash_password
 from app.db.models import Membership, Role, Tenant, User
 from app.db.tenant_context import set_identity, set_tenant
+from app.tenancy.environment_provider_provisioning import (
+    provision_eligible_tenant,
+    record_provisioning_failure,
+)
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _slug(name: str) -> str:
@@ -70,4 +77,12 @@ def signup(
     except Exception:
         session.rollback()
         raise
+    if tenant.environment_providers_enabled:
+        try:
+            provision_eligible_tenant(tenant.id)
+        except Exception:
+            LOGGER.error(
+                "Environment provider onboarding failed for tenant %s", tenant.id
+            )
+            record_provisioning_failure(tenant.id)
     return user, tenant
