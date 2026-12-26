@@ -365,7 +365,7 @@ def test_definition_hash_ignores_json_key_order():
 
 
 def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture):  # noqa: F811
-    engine, _, prefix, user = evaluation_db_fixture
+    engine, runtime_sessions, prefix, user = evaluation_db_fixture
     owner_id, owner = user()
     reviewer_id, reviewer = user()
     viewer_id, viewer = user()
@@ -570,6 +570,7 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
         assert detail.json()["position"] == 1 and detail.json()["total"] == 2
         assert "response_id" not in detail.text and "Hidden model" not in detail.text
         second_task = queue.json()["items"][1]
+        assert all(item["submission_id"] is None for item in queue.json()["items"])
         moved = client.post(
             f"{base}/evaluation-assignments/{assignment.json()['id']}/tasks/{second_task['task_id']}/reassign",
             headers=owner,
@@ -644,6 +645,11 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             )
         )
         assert draft.status_code == 200, draft.text
+        draft_queue = client.get(
+            f"{base}/evaluation-queue/tasks?status=in_progress", headers=reviewer
+        )
+        assert draft_queue.status_code == 200, draft_queue.text
+        assert draft_queue.json()["items"][0]["submission_id"] is None
         stale_draft = asyncio.run(
             client._request(
                 "PUT",
@@ -701,6 +707,14 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             json=payload,
         )
         assert submitted.status_code == 201, submitted.text
+        submitted_queue = client.get(
+            f"{base}/evaluation-queue/tasks?status=submitted", headers=reviewer
+        )
+        assert submitted_queue.status_code == 200, submitted_queue.text
+        assert (
+            submitted_queue.json()["items"][0]["submission_id"]
+            == submitted.json()["submission_id"]
+        )
         progress = client.get(f"{base}/evaluation-progress", headers=owner)
         assert progress.status_code == 200, progress.text
         assert progress.json()["total_tasks"] == 2
@@ -777,6 +791,91 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
         )
         assert history.status_code == 200, history.text
         assert "response_id" not in history.text and "Hidden model" not in history.text
+        # Simulate legacy metadata drift through the administrator connection.
+        # The normal reassignment endpoint above must continue to reject it.
+        with Session(engine) as session:
+            session.execute(
+                update(EvaluationTask)
+                .where(EvaluationTask.id == UUID(task_id))
+                .values(reviewer_id=other_reviewer_id)
+            )
+            session.commit()
+        historical_list = client.get(f"{base}/evaluation-history", headers=reviewer)
+        assert historical_list.status_code == 200, historical_list.text
+        assert submitted.json()["submission_id"] in {
+            item["submission_id"] for item in historical_list.json()["items"]
+        }
+        historical_detail = client.get(
+            f"{base}/evaluation-history/{submitted.json()['submission_id']}",
+            headers=reviewer,
+        )
+        assert historical_detail.status_code == 200, historical_detail.text
+        assert (
+            historical_detail.json()["rubric"]["version"]
+            == history.json()["rubric"]["version"]
+        )
+        assert (
+            historical_detail.json()["response_text"] == history.json()["response_text"]
+        )
+        assert (
+            client.get(
+                f"{base}/evaluation-queue/tasks/{task_id}", headers=reviewer
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(f"{base}/evaluation-history", headers=other_reviewer).json()[
+                "items"
+            ]
+            == []
+        )
+        assert (
+            client.get(
+                f"{base}/evaluation-history/{submitted.json()['submission_id']}",
+                headers=other_reviewer,
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                f"/api/v1/tenants/{uuid4()}/evaluation-history/{submitted.json()['submission_id']}",
+                headers=reviewer,
+            ).status_code
+            == 404
+        )
+        with runtime_sessions() as session:
+            from app.db.tenant_context import set_identity, set_tenant
+
+            set_identity(session, reviewer_id)
+            set_tenant(session, tenant)
+            assert (
+                session.scalar(
+                    select(func.count())
+                    .select_from(EvaluationTask)
+                    .where(EvaluationTask.id == UUID(task_id))
+                )
+                == 0
+            )
+            assert (
+                session.scalar(
+                    select(
+                        func.evalforge.historical_submission_context(
+                            tenant, UUID(submitted.json()["submission_id"])
+                        )
+                    )
+                )
+                is not None
+            )
+            assert (
+                session.scalar(
+                    select(
+                        func.evalforge.historical_submission_context(
+                            uuid4(), UUID(submitted.json()["submission_id"])
+                        )
+                    )
+                )
+                is None
+            )
         assert (
             client.get(
                 f"{base}/evaluation-history/{submitted.json()['submission_id']}",

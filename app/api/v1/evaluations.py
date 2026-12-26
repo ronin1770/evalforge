@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import exists, func, select, text
+from sqlalchemy import JSON, exists, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -1475,6 +1475,20 @@ def blind_detail(
     return result
 
 
+def historical_context(session: Session, tenant_id: UUID, submission_id: UUID) -> dict:
+    """Read only the blind task snapshot pinned to an owned submission."""
+    result = session.scalar(
+        select(
+            func.evalforge.historical_submission_context(
+                tenant_id, submission_id, type_=JSON
+            )
+        )
+    )
+    if result is None:
+        fail("not_found", "Submission not found.", 404)
+    return result
+
+
 def own_task(
     session: Session,
     tenant_id: UUID,
@@ -1624,15 +1638,19 @@ async def queue_tasks(
         )
         items = []
         for task in tasks:
-            has_submission = (
-                session.scalar(
-                    select(EvaluationSubmission.id).where(
-                        EvaluationSubmission.tenant_id == tenant_id,
-                        EvaluationSubmission.task_id == task.id,
-                    )
+            submission_id = session.scalar(
+                select(EvaluationSubmission.id).where(
+                    EvaluationSubmission.tenant_id == tenant_id,
+                    EvaluationSubmission.task_id == task.id,
                 )
-                is not None
             )
+            if task.state == "submitted" and submission_id is None:
+                fail(
+                    "missing_submission",
+                    "Submitted task has no submission record.",
+                    409,
+                )
+            has_submission = submission_id is not None
             has_draft = (
                 session.scalar(
                     select(EvaluationDraft.id).where(
@@ -1643,15 +1661,18 @@ async def queue_tasks(
                 is not None
             )
             items.append(
-                blind_summary(
-                    task,
-                    task_version(session, task),
-                    status="submitted"
-                    if has_submission
-                    else "in_progress"
-                    if has_draft
-                    else "pending",
-                )
+                {
+                    **blind_summary(
+                        task,
+                        task_version(session, task),
+                        status="submitted"
+                        if has_submission
+                        else "in_progress"
+                        if has_draft
+                        else "pending",
+                    ),
+                    "submission_id": submission_id,
+                }
             )
         return {"items": items, "next_cursor": next_value}
 
@@ -1968,12 +1989,22 @@ async def history(
         )
         items = []
         for row in rows:
-            task = own_task(session, tenant_id, row.task_id, user.id)
+            context = historical_context(session, tenant_id, row.id)
             items.append(
                 {
                     "submission_id": row.id,
                     "submitted_at": row.submitted_at,
-                    **blind_summary(task, task_version(session, task)),
+                    **{
+                        key: context[key]
+                        for key in (
+                            "task_id",
+                            "assignment_id",
+                            "neutral_label",
+                            "status",
+                            "rubric",
+                            "updated_at",
+                        )
+                    },
                 }
             )
         return {"items": items, "next_cursor": next_value}
@@ -2001,13 +2032,13 @@ async def history_detail(
         )
         if row is None:
             fail("not_found", "Submission not found.", 404)
-        task = own_task(session, tenant_id, row.task_id, user.id)
+        context = historical_context(session, tenant_id, row.id)
         return {
             "submission_id": row.id,
             "submitted_at": row.submitted_at,
             "scores": row.scores,
             "feedback": row.feedback,
-            **blind_detail(task, task_version(session, task)),
+            **context,
         }
 
     return await asyncio.to_thread(read)

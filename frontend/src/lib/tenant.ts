@@ -1,3 +1,4 @@
+import { isKnownRole } from './permissions';
 export type Role = 'owner' | 'admin' | 'evaluator' | 'viewer';
 export type VerifiedMembership = {
   tenant_id: string;
@@ -33,7 +34,10 @@ export const tenantContext = (
   tenantId: string,
 ): VerifiedContext | null => {
   const membership = memberships.items.find(
-    (item) => item.tenant_id === tenantId && item.status === 'active',
+    (item) =>
+      item.tenant_id === tenantId &&
+      item.status === 'active' &&
+      isKnownRole(item.role),
   );
   return membership && userId ? { userId, membership } : null;
 };

@@ -1,4 +1,6 @@
 import { getSession } from '@/lib/session';
+import { forbidden } from 'next/navigation';
+import { hasPermission } from '@/lib/permissions';
 import { tenantContext } from '@/lib/tenant';
 import { ServerAssignmentsApp } from '@/components/server-assignments-app';
 import { ServerQueueApp } from '@/components/server-queue-app';
@@ -19,8 +21,7 @@ export default async function Page({
     ) : (
       <ServerQueueApp key={tenantId} tenantId={tenantId} />
     );
-  if (!['owner', 'admin'].includes(context.membership.role))
-    return <p role="alert">Assignments are available to workspace managers.</p>;
+  if (!hasPermission(context.membership.role, 'assignment:manage')) forbidden();
   return (
     <ServerAssignmentsApp key={tenantId} tenantId={tenantId} parts={parts} />
   );

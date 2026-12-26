@@ -1,4 +1,4 @@
-import { redirect } from 'next/navigation';
+import { forbidden, redirect } from 'next/navigation';
 import { getSession } from '@/lib/session';
 import { Shell } from '@/components/shell';
 import { tenantContext } from '@/lib/tenant';
@@ -20,12 +20,7 @@ export default async function WorkspaceLayout({
       </main>
     );
   const context = tenantContext(session.userId, session.memberships, tenantId);
-  if (!context)
-    return (
-      <main id="main" className="p-8" role="alert">
-        Workspace unavailable. Verified membership is required.
-      </main>
-    );
+  if (!context) forbidden();
   return (
     <Shell context={context} section="dashboard">
       {children}

@@ -1,7 +1,7 @@
 import type { NextConfig } from 'next';
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  experimental: { useTypeScriptCli: false },
+  experimental: { useTypeScriptCli: false, authInterrupts: true },
   async headers() {
     return [
       {

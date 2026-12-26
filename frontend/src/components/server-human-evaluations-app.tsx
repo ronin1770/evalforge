@@ -87,7 +87,7 @@ export function ServerHumanEvaluationsApp({
         <article className="panel p-3" key={row.submission_id}>
           <Link
             className="underline"
-            href={`${base}/evaluation/${encodeURIComponent(row.task_id)}`}
+            href={`${base}/evaluations/history/${encodeURIComponent(row.submission_id)}`}
           >
             {row.neutral_label}
           </Link>

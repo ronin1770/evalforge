@@ -10,6 +10,7 @@ from app.api.v1.evaluations import router as evaluations_router
 from app.api.v1.experiment_runs import router as experiment_runs_router
 from app.api.v1.experiments import router as experiments_router
 from app.api.v1.memberships import router as memberships_router
+from app.api.v1.overview import router as overview_router
 from app.api.v1.provider_configurations import router as provider_configurations_router
 from app.api.v1.tenants import router as tenants_router
 from app.api.v1.users import router as users_router
@@ -28,3 +29,4 @@ router.include_router(memberships_router)
 router.include_router(users_router)
 router.include_router(web_auth_router)
 router.include_router(evaluations_router)
+router.include_router(overview_router)

@@ -1,4 +1,5 @@
 import { getSession } from '@/lib/session';
+import { forbidden } from 'next/navigation';
 import { tenantContext } from '@/lib/tenant';
 import { ExperimentApp } from '@/components/experiment-app';
 
@@ -16,10 +17,9 @@ export default async function ExperimentsPage({
     !context ||
     !['owner', 'admin', 'viewer'].includes(context.membership.role)
   )
-    return <p role="alert">Access denied.</p>;
+    forbidden();
   const canManage = ['owner', 'admin'].includes(context.membership.role);
-  if (!canManage && parts[0] === 'new')
-    return <p role="alert">Access denied.</p>;
+  if (!canManage && parts[0] === 'new') forbidden();
   if (
     (parts.length > 1 &&
       !(

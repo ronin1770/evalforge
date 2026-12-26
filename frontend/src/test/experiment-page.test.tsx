@@ -3,6 +3,11 @@ import ExperimentsPage from '../app/t/[tenantId]/experiments/[[...parts]]/page';
 import { getSession } from '../lib/session';
 
 vi.mock('../lib/session', () => ({ getSession: vi.fn() }));
+vi.mock('next/navigation', () => ({
+  forbidden: () => {
+    throw new Error('FORBIDDEN');
+  },
+}));
 vi.mock('../components/experiment-app', () => ({ ExperimentApp: () => null }));
 const session = vi.mocked(getSession);
 const params = { params: Promise.resolve({ tenantId: 'tenant', parts: [] }) };
@@ -23,10 +28,9 @@ it('denies evaluators and allows roles with result identity access', async () =>
         ],
       },
     });
-    const page = await ExperimentsPage(params);
-    if (role === 'owner' || role === 'admin' || role === 'viewer')
-      expect(page.props.tenantId).toBe('tenant');
-    else expect(page.props.children).toBe('Access denied.');
+    if (role === 'evaluator')
+      await expect(ExperimentsPage(params)).rejects.toThrow('FORBIDDEN');
+    else expect((await ExperimentsPage(params)).props.tenantId).toBe('tenant');
   }
 });
 

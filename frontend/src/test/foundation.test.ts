@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { destinationsFor } from '../lib/navigation';
 import { normalizeError } from '../lib/api';
 import { tenantContext, tenantKey } from '../lib/tenant';
+import { hasPermission } from '../lib/permissions';
+import { landingFor } from '../lib/navigation';
 const memberships = {
   items: [
     {
@@ -36,11 +38,25 @@ describe('tenant foundation', () => {
   });
   it('hides manager navigation from evaluators', () => {
     const labels = destinationsFor('evaluator').map((i) => i.label);
-    expect(labels).toContain('My Evaluation Queue');
+    expect(labels).toContain('My Queue');
     expect(labels).not.toContain('Assignments');
     expect(destinationsFor('viewer').map((i) => i.label)).not.toContain(
-      'My Evaluation Queue',
+      'My Queue',
     );
+    expect(destinationsFor('evaluator').map((i) => i.label)).not.toContain(
+      'Experiments',
+    );
+    expect(destinationsFor('owner').map((i) => i.label)).toContain(
+      'Create Evaluation',
+    );
+    expect(destinationsFor('viewer').map((i) => i.label)).not.toContain(
+      'Create Evaluation',
+    );
+    expect(hasPermission('evaluator', 'result:read')).toBe(true);
+    expect(hasPermission('evaluator', 'result:read_identity')).toBe(false);
+    expect(hasPermission('unknown', 'tenant:read')).toBe(false);
+    expect(landingFor('evaluator')).toBe('my-queue');
+    expect(landingFor('viewer')).toBe('dashboard');
   });
   it('normalizes API status safely', () => {
     expect(normalizeError(401).kind).toBe('unauthorized');

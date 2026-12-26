@@ -23,6 +23,7 @@ export type Assignment = {
 };
 export type QueueItem = {
   task_id: string;
+  submission_id: string | null;
   assignment_id: string;
   neutral_label: string;
   status: string;

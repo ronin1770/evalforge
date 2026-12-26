@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { getSession } from '@/lib/session';
+import { isKnownRole } from '@/lib/permissions';
+import { landingFor } from '@/lib/navigation';
 
 export default async function Workspaces() {
   const session = await getSession();
@@ -21,17 +23,21 @@ export default async function Workspaces() {
         )}
       {session.status === 'authenticated' && (
         <ul className="mt-5 space-y-3">
-          {session.memberships.items.map((item) => (
-            <li key={item.tenant_id} className="panel p-4">
-              <Link
-                className="font-medium text-[var(--accent)] underline"
-                href={`/t/${item.tenant_id}/dashboard`}
-              >
-                {item.tenant_name}
-              </Link>
-              <p className="muted text-sm">{item.role}</p>
-            </li>
-          ))}
+          {session.memberships.items
+            .filter(
+              (item) => isKnownRole(item.role) && item.status === 'active',
+            )
+            .map((item) => (
+              <li key={item.tenant_id} className="panel p-4">
+                <Link
+                  className="font-medium text-[var(--accent)] underline"
+                  href={`/t/${item.tenant_id}/${landingFor(item.role)}`}
+                >
+                  {item.tenant_name}
+                </Link>
+                <p className="muted text-sm">{item.role}</p>
+              </li>
+            ))}
         </ul>
       )}
     </main>

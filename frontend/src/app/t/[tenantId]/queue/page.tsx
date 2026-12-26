@@ -1,4 +1,6 @@
 import { getSession } from '@/lib/session';
+import { forbidden } from 'next/navigation';
+import { hasPermission } from '@/lib/permissions';
 import { tenantContext } from '@/lib/tenant';
 import { ServerQueueApp } from '@/components/server-queue-app';
 export default async function Page({
@@ -12,7 +14,7 @@ export default async function Page({
     return <p role="alert">Workspace unavailable.</p>;
   const context = tenantContext(session.userId, session.memberships, tenantId);
   if (!context) return <p role="alert">Verified membership is required.</p>;
-  if (context.membership.role === 'viewer')
-    return <p role="alert">Evaluation queue unavailable.</p>;
+  if (!hasPermission(context.membership.role, 'evaluation:perform'))
+    forbidden();
   return <ServerQueueApp key={tenantId} tenantId={tenantId} />;
 }

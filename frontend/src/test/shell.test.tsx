@@ -35,9 +35,7 @@ describe('shell', () => {
       </Shell>,
     );
     expect(screen.getByText('Acme · Evaluator')).toBeTruthy();
-    expect(screen.getAllByText('My Evaluation Queue').length).toBeGreaterThan(
-      0,
-    );
+    expect(screen.getAllByText('My Queue').length).toBeGreaterThan(0);
     expect(screen.queryByText('Assignments')).toBeNull();
     expect(screen.queryByText('Experiments')).toBeNull();
   });

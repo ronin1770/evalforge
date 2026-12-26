@@ -88,6 +88,12 @@ export function Shell({
           {context.membership.tenant_name} ·{' '}
           {roleLabel[context.membership.role]}
         </span>
+        <Link
+          className="rounded px-2 py-1 text-sm underline"
+          href="/workspaces"
+        >
+          Switch workspace
+        </Link>
         <button
           aria-label={dark ? 'Use light theme' : 'Use dark theme'}
           onClick={() => setDark(!dark)}

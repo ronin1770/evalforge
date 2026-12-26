@@ -88,18 +88,31 @@ export function ServerQueueApp({ tenantId }: { tenantId: string }) {
       )}
       {!loading && !items.length && <p>No assigned responses.</p>}
       <div className="space-y-2">
-        {items.map((item) => (
-          <Link
-            className="panel block p-4"
-            key={item.task_id}
-            href={`/t/${encodeURIComponent(tenantId)}/evaluation/${encodeURIComponent(item.task_id)}`}
-          >
-            <strong>{item.neutral_label}</strong>
-            <p>
-              {item.rubric.name} v{item.rubric.version} · {item.status}
-            </p>
-          </Link>
-        ))}
+        {items.map((item) =>
+          item.status === 'submitted' && !item.submission_id ? (
+            <div className="panel p-4" key={item.task_id} role="alert">
+              <strong>{item.neutral_label}</strong>
+              <p>
+                Submitted review unavailable. Refresh My Queue to try again.
+              </p>
+            </div>
+          ) : (
+            <Link
+              className="panel block p-4"
+              key={item.task_id}
+              href={
+                item.status === 'submitted'
+                  ? `/t/${encodeURIComponent(tenantId)}/evaluations/history/${encodeURIComponent(item.submission_id!)}`
+                  : `/t/${encodeURIComponent(tenantId)}/evaluation/${encodeURIComponent(item.task_id)}`
+              }
+            >
+              <strong>{item.neutral_label}</strong>
+              <p>
+                {item.rubric.name} v{item.rubric.version} · {item.status}
+              </p>
+            </Link>
+          ),
+        )}
       </div>
       {cursor && (
         <button
