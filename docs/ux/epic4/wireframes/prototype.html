@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>EvalForge P4-01 click-through wireframe</title>
+    <style>
+      :root { font: 16px/1.45 Arial, sans-serif; color: #182336; background: #f2f4f7; }
+      * { box-sizing: border-box; }
+      body { margin: 0; }
+      a { color: #264fa8; }
+      a:focus-visible { outline: 3px solid #264fa8; outline-offset: 3px; }
+      header { background: #fff; border-bottom: 2px solid #a9b3c2; padding: 1rem max(1rem, calc((100vw - 1200px)/2)); }
+      header strong { font-size: 1.25rem; }
+      header p { margin: .3rem 0 0; }
+      main { max-width: 1200px; margin: auto; padding: 1rem; }
+      .legend { background: #fff; border: 1px solid #a9b3c2; padding: .75rem 1rem; margin-bottom: 1.5rem; }
+      .legend p { margin: .2rem 0; }
+      .screen { background: #fff; border: 2px solid #69798f; margin: 0 0 2rem; min-height: 450px; scroll-margin-top: 1rem; }
+      .screen:target { outline: 4px solid #264fa8; outline-offset: 4px; }
+      .top { padding: 1rem; border-bottom: 1px solid #a9b3c2; display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+      .top p { margin: 0; }
+      .shell { display: grid; grid-template-columns: 190px minmax(0, 1fr); }
+      .side { background: #f7f8fa; border-right: 1px solid #a9b3c2; padding: 1rem; }
+      .side a { display: block; margin: 0 0 .75rem; }
+      .content { padding: 1.2rem; min-width: 0; }
+      h1 { font-size: 1.55rem; margin: 0 0 .5rem; }
+      h2 { font-size: 1.1rem; margin: 0 0 .5rem; }
+      .note { color: #41536b; margin: .4rem 0 1rem; }
+      .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+      .card, .field, .banner { border: 1px dashed #7d8ca0; padding: .85rem; margin: .5rem 0; min-width: 0; }
+      .card p, .field p { margin: .35rem 0; }
+      .stepper { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; padding: 0; list-style: none; }
+      .stepper li { border: 1px solid #7d8ca0; padding: .35rem .55rem; }
+      .current { border: 2px solid #264fa8 !important; font-weight: 700; }
+      .actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-top: 1.2rem; }
+      .action { display: inline-block; border: 1px solid #264fa8; padding: .55rem .8rem; text-decoration: none; font-weight: 700; }
+      .action.primary { color: #fff; background: #264fa8; }
+      .status { font-weight: 700; }
+      .two-pane { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+      .fake-input { display: block; height: 42px; border: 1px solid #8795a6; margin-top: .45rem; background: #fff; }
+      .small { font-size: .875rem; }
+      @media (max-width: 700px) {
+        .shell { display: block; }
+        .side { border-right: 0; border-bottom: 1px solid #a9b3c2; padding: .5rem 1rem; }
+        .side a { display: inline-block; margin: .3rem .8rem .3rem 0; }
+        .grid, .two-pane { grid-template-columns: 1fr; }
+        .content { padding: 1rem; }
+        .screen { min-height: 0; }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>EvalForge · P4-01 wireframe</strong>
+      <p>Static concept. Links move between proposed screens; they do not call an API or save data.</p>
+    </header>
+    <main>
+      <div class="legend">
+        <p><strong>[E]</strong> Existing route or API capability in source. <strong>[P]</strong> Proposed interface. <strong>[F]</strong> Future/out of scope.</p>
+        <p>Review at desktop and 375 px mobile width. Use Tab and Enter to follow the click-through path.</p>
+        <p><a href="#workspace-select">Start Owner first-use path</a> · <a href="#owner-dashboard">Start repeat setup path</a> · <a href="#evaluator-queue">Start Evaluator path</a> · <a href="#viewer">Start Viewer path</a></p>
+      </div>
+
+      <section class="screen" id="workspace-select" aria-labelledby="workspace-title">
+        <div class="top"><strong>Account and workspace [E]</strong><p>Owner first use [P arrangement]</p></div>
+        <div class="content"><h1 id="workspace-title">Choose your workspace</h1><p class="note">[E] Browser signup can create a tenant and Owner membership. Returning users can choose a verified membership from `/workspaces`; the tenant is the boundary, not a role.</p>
+          <div class="grid"><div class="card"><h2>Example workspace [E list capability]</h2><p>Role: Owner · Confirmed membership. Names are example wireframe data.</p><a class="action" href="#owner-dashboard">Enter workspace [E route]</a></div><div class="card"><h2>No workspace listed?</h2><p>Do not infer membership or offer unsupported tenant creation from this list.</p><a href="#no-membership">View no-membership state</a></div></div>
+          <div class="actions"><a href="#signup-recovery">Signup completed without a session</a></div>
+        </div>
+      </section>
+
+      <section class="screen" id="no-membership" aria-labelledby="membership-title">
+        <div class="top"><strong>Account and workspace [E]</strong><p>Empty state [P wording]</p></div>
+        <div class="content"><h1 id="membership-title">No verified workspace membership</h1><div class="banner">[E] `/workspaces` can show an empty membership list. [P] Explain who grants access and offer account recovery or sign-out only where supported; do not present a tenant-scoped dashboard.</div>
+          <div class="actions"><a href="#workspace-select">Back to workspace selection</a></div>
+        </div>
+      </section>
+
+      <section class="screen" id="signup-recovery" aria-labelledby="recovery-title">
+        <div class="top"><strong>Account creation [E]</strong><p>Session failure recovery [P wording]</p></div>
+        <div class="content"><h1 id="recovery-title">Account created; sign in to continue</h1><div class="banner">[E] Signup can commit an account and Owner membership while session creation fails, returning `authenticated: false`. The current browser form redirects to sign-in with a notice. [P] Explain that retrying signup may create a duplicate-account conflict.</div>
+          <div class="actions"><a class="action primary" href="#workspace-select">Sign in, then choose workspace [P transition]</a></div>
+        </div>
+      </section>
+
+      <section class="screen" id="owner-dashboard" aria-labelledby="owner-title">
+        <div class="top"><strong>Workspace: Example tenant [E] · Owner [E]</strong><p>Dashboard [P]</p></div>
+        <div class="shell"><nav class="side" aria-label="Owner wireframe navigation"><a href="#owner-dashboard">Dashboard [P]</a><a href="#dataset">Datasets [E]</a><a href="#run">Experiments [E]</a><a href="#rubric">Rubrics [E]</a><a href="#settings">Settings [P]</a></nav>
+          <div class="content"><h1 id="owner-title">Start an evaluation</h1><p class="note">[P] Role-specific next action and prerequisite status. This page is currently a placeholder.</p>
+            <div class="grid"><div class="card"><h2>Prerequisites [P]</h2><p>Dataset: ready · Provider: needs setup · Rubric: ready</p><a href="#missing-provider">Resolve provider prerequisite</a></div><div class="card"><h2>Recent work [P]</h2><p>Experiment and run links point to saved server resources.</p><a href="#run">Resume a run</a></div></div>
+            <div class="actions"><a class="action primary" href="#dataset">Start evaluation [P]</a><a href="#evaluator-queue">Evaluator path</a><a href="#viewer">Viewer path</a></div>
+          </div></div>
+      </section>
+
+      <section class="screen" id="missing-provider" aria-labelledby="missing-title">
+        <div class="top"><strong>Owner/Admin setup</strong><p>Prerequisite state [P]</p></div><div class="content"><h1 id="missing-title">Provider configuration needed</h1>
+          <div class="banner"><p>Experiment creation needs an eligible active provider configuration with a model. [E contract]</p><p>Browser credential management is not implemented in the current experiment proxy. [E limitation]</p></div>
+          <div class="actions"><a class="action" href="#settings">Review proposed Settings path [P]</a><a href="#owner-dashboard">Back to dashboard</a></div>
+        </div>
+      </section>
+
+      <section class="screen" id="dataset" aria-labelledby="dataset-title">
+        <div class="top"><strong>Owner/Admin setup</strong><p>Step 1 of 7 [P]</p></div><div class="content"><h1 id="dataset-title">Choose a dataset</h1>
+          <ol class="stepper"><li class="current">Dataset</li><li>Models</li><li>Experiment</li><li>Run</li><li>Rubric</li><li>Assignment</li><li>Review</li></ol>
+          <div class="grid"><div class="card"><h2>Existing dataset [E]</h2><p>Support cases · 24 items · Active</p><p class="small">Name and item count are example wireframe data.</p><a href="#models">Use this dataset [P]</a></div><div class="card"><h2>New dataset [E]</h2><p>Create or import on the existing dataset screen.</p><a href="#models">Continue after server save [P]</a></div></div>
+          <div class="actions"><a href="#owner-dashboard">Exit setup [P]</a></div>
+        </div>
+      </section>
+
+      <section class="screen" id="models" aria-labelledby="models-title">
+        <div class="top"><strong>Owner/Admin setup</strong><p>Step 2 of 7 [P]</p></div><div class="content"><h1 id="models-title">Select model configurations</h1>
+          <div class="field"><strong>Eligible configurations [E selector]</strong><p>Only active configurations with a model can be chosen.</p><span class="fake-input" aria-hidden="true"></span></div>
+          <p class="note">[P] If none are eligible, show the prerequisite state; never invent a browser credential form.</p>
+          <div class="actions"><a class="action" href="#dataset">Back</a><a class="action primary" href="#experiment">Continue [P]</a><a href="#missing-provider">Missing configuration state</a></div>
+        </div>
+      </section>
+
+      <section class="screen" id="experiment" aria-labelledby="experiment-title">
+        <div class="top"><strong>Owner/Admin setup</strong><p>Step 3 of 7 [P]</p></div><div class="content"><h1 id="experiment-title">Create the experiment</h1>
+          <div class="field"><strong>Name [E]</strong><span class="fake-input" aria-hidden="true"></span></div>
+          <div class="field"><strong>Dataset and selected models [E]</strong><p>Show readable names and a summary before saving.</p></div>
+          <div class="actions"><a class="action" href="#models">Back</a><a class="action primary" href="#run">Save experiment and continue [P]</a><a href="#owner-dashboard">Exit setup [P]</a></div>
+        </div>
+      </section>
+
+      <section class="screen" id="run" aria-labelledby="run-title">
+        <div class="top"><strong>Owner/Admin run workspace [P arrangement]</strong><p>Step 4 of 7 [P]</p></div><div class="content"><h1 id="run-title">Run and inspect results</h1>
+          <div class="grid"><div class="card"><h2>Run status [E]</h2><p class="status">Running · 18 of 24 combinations complete</p><p>Server status and counts persist after leaving this page.</p><a href="#run-failure">View partial failure state</a></div><div class="card"><h2>Result inspection [E]</h2><p>Overview · Results · Errors; filter by model/status, inspect each combination.</p><a href="#rubric">Continue after inspection [P]</a></div></div>
+          <div class="actions"><a href="#owner-dashboard">Leave and resume later [P]</a></div>
+        </div>
+      </section>
+
+      <section class="screen" id="run-failure" aria-labelledby="failure-title"><div class="top"><strong>Run failure recovery [P]</strong><p>Partial result</p></div>
+        <div class="content"><h1 id="failure-title">Some combinations failed</h1><div class="banner">[P] Show completed, failed and pending counts, failed item links and server failure summary. Do not label the run wholly successful.</div><div class="actions"><a class="action" href="#run">Back to run detail</a></div></div>
+      </section>
+
+      <section class="screen" id="rubric" aria-labelledby="rubric-title"><div class="top"><strong>Owner/Admin setup</strong><p>Step 5 of 7 [P]</p></div>
+        <div class="content"><h1 id="rubric-title">Choose a published rubric</h1><div class="grid"><div class="card"><h2>Quality review · v2 [E]</h2><p>Published and immutable. Show scale and guidance before assignment.</p><a href="#assignment">Use this version [P]</a></div><div class="card"><h2>Draft editor [E]</h2><p>Criteria, weights, validation, publish revision and version history.</p><a href="#assignment">Continue after publication [P]</a></div></div><div class="actions"><a href="#run">Back to run</a></div></div>
+      </section>
+
+      <section class="screen" id="assignment" aria-labelledby="assignment-title"><div class="top"><strong>Owner/Admin setup</strong><p>Step 6 of 7 [P]</p></div>
+        <div class="content"><h1 id="assignment-title">Assign eligible responses</h1><div class="field"><strong>Run and eligible response set [E]</strong><p>Choose completed, nonempty responses. Show count and errors before creating.</p></div><div class="field"><strong>One eligible reviewer [E]</strong><span class="fake-input" aria-hidden="true"></span></div><div class="actions"><a class="action" href="#rubric">Back</a><a class="action primary" href="#review">Create assignment [E] and review [P]</a></div></div>
+      </section>
+
+      <section class="screen" id="review" aria-labelledby="review-title"><div class="top"><strong>Owner/Admin monitoring</strong><p>Step 7 of 7 [P]</p></div>
+        <div class="content"><h1 id="review-title">Review progress</h1><div class="grid"><div class="card"><h2>Assignment [E]</h2><p>Reviewer · 8 assigned · 3 submitted · 5 remaining</p></div><div class="card"><h2>Next action [P]</h2><p>Open detail, inspect allowed progress, or return later.</p></div></div><div class="actions"><a class="action" href="#owner-dashboard">Finish setup</a></div></div>
+      </section>
+
+      <section class="screen" id="evaluator-queue" aria-labelledby="queue-title"><div class="top"><strong>Workspace: Example tenant [E] · Evaluator [E]</strong><p>Queue [E]</p></div>
+        <div class="content"><h1 id="queue-title">My evaluation queue</h1><div class="field">Status: All · Pending · In progress · Submitted [E]</div><div class="card"><h2>Response 4 [E neutral label]</h2><p>Quality review v2 · In progress</p><a class="action" href="#evaluator-task">Inspect and score</a></div><p class="note">Structured model/provider identity is hidden; response text may still name them.</p></div>
+      </section>
+
+      <section class="screen" id="evaluator-task" aria-labelledby="task-title"><div class="top"><strong>Evaluator task [E]</strong><p>Draft not yet saved [P status]</p></div>
+        <div class="content"><h1 id="task-title">Response 4 · Quality review v2</h1><div class="two-pane"><div class="card"><h2>Inspect response [E]</h2><p>Prompt, context, response. The actual content comes from the blind task projection.</p></div><div class="card"><h2>Score criteria [E]</h2><p>Criterion label and guidance</p><div class="field">Score options and optional rationale</div><p>Repeat for each criterion.</p></div></div><div class="actions"><a class="action" href="#draft-saved">Save draft [E]</a><a class="action primary" href="#submit-confirm">Review submission [P]</a><a href="#evaluator-queue">Back to queue</a></div></div>
+      </section>
+
+      <section class="screen" id="draft-saved" aria-labelledby="draft-title"><div class="top"><strong>Evaluator task [E]</strong><p>Save result [P]</p></div><div class="content"><h1 id="draft-title">Draft saved</h1><div class="banner">[P] Confirm server revision and save time; distinguish saved from unsaved edits.</div><div class="actions"><a class="action" href="#evaluator-task">Continue scoring</a><a class="action primary" href="#submit-confirm">Review submission</a></div></div></section>
+
+      <section class="screen" id="submit-confirm" aria-labelledby="submit-title"><div class="top"><strong>Submission confirmation [P]</strong><p>Modal concept; static page here</p></div><div class="content"><h1 id="submit-title">Submit this evaluation?</h1><div class="banner">[P] Show rubric version, scored criteria, unresolved validation, and the consequence that final submissions are immutable.</div><div class="actions"><a class="action" href="#evaluator-task">Cancel</a><a class="action primary" href="#history">Confirm submission [E API]</a></div></div></section>
+
+      <section class="screen" id="history" aria-labelledby="history-title"><div class="top"><strong>Own history [E]</strong><p>Read-only</p></div><div class="content"><h1 id="history-title">Evaluation submitted</h1><div class="card"><p>Response 4 · Quality review v2 · Submitted time [E]</p><p>Scores and rationale are read-only. [E contract]</p></div><div class="actions"><a class="action primary" href="#evaluator-queue">Next task [P]</a></div></div></section>
+
+      <section class="screen" id="viewer" aria-labelledby="viewer-title"><div class="top"><strong>Workspace: Example tenant [E] · Viewer [E]</strong><p>Read-only dashboard [P]</p></div><div class="content"><h1 id="viewer-title">Experiment results</h1><div class="grid"><div class="card"><h2>Recent experiment [P]</h2><p>Dataset, models and latest run status</p><a href="#viewer-results">Open permitted results [E]</a></div><div class="card"><h2>No experiments state [P]</h2><p>Explain there is nothing to inspect; no create control.</p></div></div><p class="note">Assignments and queue are absent for Viewer.</p></div></section>
+
+      <section class="screen" id="viewer-results" aria-labelledby="viewer-results-title"><div class="top"><strong>Viewer results [E]</strong><p>Read-only</p></div><div class="content"><h1 id="viewer-results-title">Run overview and items</h1><div class="card">[E] Status, combinations, result text and model identity in the authorized operational context.</div><div class="actions"><a href="#viewer">Back to dashboard</a></div></div></section>
+
+      <section class="screen" id="settings" aria-labelledby="settings-title"><div class="top"><strong>Owner/Admin administration [P]</strong><p>Currently placeholder</p></div><div class="content"><h1 id="settings-title">Workspace settings</h1><div class="grid"><div class="card"><h2>Members [P browser UI]</h2><p>Backend membership routes exist; browser workflow must be confirmed.</p></div><div class="card"><h2>Providers [P browser UI]</h2><p>Backend management routes exist; current experiment browser proxy only lists configurations.</p></div></div><div class="actions"><a href="#owner-dashboard">Back to dashboard</a></div></div></section>
+    </main>
+  </body>
+</html>
