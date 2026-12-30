@@ -26,7 +26,7 @@ export default async function SectionPage({
     return <OverviewApp key={tenantId} tenantId={tenantId} role={role} />;
   }
   if (section === 'users' && hasPermission(role, 'directory:read'))
-    return <UsersDirectory key={tenantId} tenantId={tenantId} tenantName={context.membership.tenant_name} callerRole={role} />;
+    return <UsersDirectory key={tenantId} tenantId={tenantId} tenantName={context.membership.tenant_name} callerRole={role} callerUserId={session.userId} />;
   if (section === 'settings' && hasPermission(role, 'tenant:update'))
     return <p>Workspace settings are being prepared.</p>;
   if (section === 'profile' && role === 'evaluator')

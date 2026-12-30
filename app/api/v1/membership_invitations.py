@@ -74,6 +74,9 @@ def _invite(session: Session, context: TenantContext, email: str, role: Membersh
         raise ApplicationError("Invitation links unavailable.", code="invitation_link_unavailable", status_code=503)
     check_owner_permissions(context.role, role)
     normalized = normalize_email(email)
+    account = session.scalar(select(User).where(User.email == normalized, User.is_active.is_(True)))
+    if account is None:
+        raise ApplicationError("Invitation unavailable.", code="invitation_unavailable", status_code=409)
     now = datetime.now(timezone.utc)
     pending = session.scalar(select(MembershipInvitation).where(MembershipInvitation.tenant_id == context.tenant_id, MembershipInvitation.email == normalized, MembershipInvitation.status == "pending").with_for_update())
     if pending:
@@ -81,7 +84,7 @@ def _invite(session: Session, context: TenantContext, email: str, role: Membersh
             raise ApplicationError("Invitation unavailable.", code="invitation_unavailable", status_code=409)
         pending.status = "failed"
         session.flush()
-    existing = session.scalar(select(Membership.id).join(User, User.id == Membership.user_id).where(Membership.tenant_id == context.tenant_id, User.email == normalized))
+    existing = session.scalar(select(Membership.id).where(Membership.tenant_id == context.tenant_id, Membership.user_id == account.id))
     if existing:
         raise ApplicationError("Invitation unavailable.", code="invitation_unavailable", status_code=409)
     raw = secrets.token_urlsafe(32)
@@ -127,6 +130,9 @@ def _accept(session: Session, actor: User, token: str) -> dict:
         raise ApplicationError("Invitation unavailable.", code="invitation_unavailable", status_code=404)
     invitation = session.scalar(select(MembershipInvitation).where(MembershipInvitation.tenant_id == tenant_id, MembershipInvitation.token_hash == _digest(raw)).with_for_update())
     if invitation is None or invitation.status != "pending" or invitation.expires_at <= datetime.now(timezone.utc) or invitation.email != normalize_email(actor.email) or not actor.is_active:
+        raise ApplicationError("Invitation unavailable.", code="invitation_unavailable", status_code=404)
+    active_account = session.scalar(select(User.id).where(User.id == actor.id, User.is_active.is_(True), User.email == invitation.email))
+    if active_account is None:
         raise ApplicationError("Invitation unavailable.", code="invitation_unavailable", status_code=404)
     existing = session.scalar(select(Membership.id).where(Membership.tenant_id == tenant_id, Membership.user_id == actor.id))
     if existing:
